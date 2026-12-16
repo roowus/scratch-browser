@@ -30,6 +30,7 @@ proc tunables {
     PAGE_STEP = 0.85;       # fraction of the scene height for page up / page down
     ACK_COALESCE = 1;       # 1: a new ack replaces a trailing ack in the event list
     HELLO_RETRY = 3;        # s, resend `h` until the first frame arrives
+    MISMATCH_SECS = 2;      # s of wrong-size frames before the project re-requests its size
     FALLBACK_SECS = 6;      # s without a frame -> "open in TurboWarp" screen
     tw_link = "turbowarp.org/<this project's id>";   # the owner edits this to the real link
     C_BAR = 0xD0D4DA;
@@ -52,6 +53,7 @@ list evq;                   # rolling list of the last 8 events
 var last_is_ack = 0;
 var last_written = 0;      # (read of `ev` so goboscript keeps the variable)
 
+var mismatch_t = 0;         # timer() when frames of the WRONG size started arriving (0 = none), see the watchdog in the main loop
 var scene_w = 960;          # requested scene size
 var scene_h = 672;
 var k = 1;                  # stage units per scene px, requested
@@ -226,6 +228,15 @@ proc draw_frame {
         cur_w = fw;
         cur_h = fh;
         cur_k = STAGE_W / fw;
+        # A frame whose size is not the size we asked for (a stale frame from before a Small/Full switch, or a server race)
+        # starts a timer; the main loop re-asks if it persists. A frame of the right size clears it.
+        if fw != scene_w {
+            if mismatch_t == 0 {
+                mismatch_t = timer() + 0.001;
+            }
+        } else {
+            mismatch_t = 0;
+        }
         if flags % 2 == 1 {
             erase_all;
             draw_chrome;        # chrome FIRST so that the page, drawn after, wins any anti-aliasing at the bar edge
@@ -303,6 +314,14 @@ onflag {
             # Frames are incremental, so a skipped seq means pixels were lost: ask for a full frame.
             if jump > 1 and jump < 100000 {
                 send_event "x," & scene_w & "," & scene_h;
+            }
+        }
+        # Self-heal: the picture on screen is not the size we asked for and has been that way for MISMATCH_SECS. Ask again.
+        # (The server ignores a repeat while it is already sending that size, so this cannot start a storm.)
+        if mismatch_t > 0 {
+            if timer() - mismatch_t > MISMATCH_SECS {
+                send_event "x," & scene_w & "," & scene_h;
+                mismatch_t = timer() + 0.001;
             }
         }
         if got_frame == 0 {

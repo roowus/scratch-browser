@@ -44,6 +44,8 @@ export class LiveSession {
     this.sent = null; // RGB the project has (or will have once the queue is drained)
     this.forceFull = true;
     this.lastFullAt = 0;
+    this.sizeMismatches = 0;
+    this.laterTimers = new Set();
     this.needCapture = false;
     this.capturing = false;
     this.closed = false;
@@ -171,8 +173,12 @@ export class LiveSession {
     this.queue = [];
     this.#clearSettle();
     if (full) this.forceFull = true;
+    this.sizeMismatches = 0;
     this.needCapture = true;
     this.#pump();
+    // A resize changes no DOM, so nothing tells us when the page has finished reflowing: look again a moment later.
+    this.#captureSoon(150);
+    this.#captureSoon(600);
   }
 
   #status(text) {
@@ -191,6 +197,17 @@ export class LiveSession {
   }
 
   // ------------------------------------------------------------------ settle pass
+
+  /** Ask for another capture in `ms` (cleared on close). */
+  #captureSoon(ms) {
+    const t = setTimeout(() => {
+      this.laterTimers.delete(t);
+      if (this.closed) return;
+      this.needCapture = true;
+      this.#pump();
+    }, ms);
+    this.laterTimers.add(t);
+  }
 
   /** Remember which pixels need a second pass. A pen pass leaves ~0.8% of the OLD colour behind, so only pixels whose colour
    *  changed by a lot matter: below SETTLE_MIN_DELTA per channel the ghost is under half a brightness level (docs/perf.md). */
@@ -278,11 +295,17 @@ export class LiveSession {
       const shot = await this.session.screenshot();
       this.stats.captures++;
       if (shot.W !== this.W || shot.H !== this.H) {
-        // viewport and scene disagree (resize in flight): start over at the real size next time
-        this.W = shot.W;
-        this.H = shot.H;
-        this.forceFull = true;
+        // The page is not (yet) the size the project asked for: right after a resize the compositor can hand back a frame of the
+        // OLD size. The project's request is the truth, never the screenshot. Adopting the screenshot's size used to send a
+        // small-mode picture to a project that had just switched to full mode ("the window is zoomed in"), and nothing
+        // triggered another capture, because resizing a window changes no DOM. So: discard it and look again shortly.
+        this.sizeMismatches++;
+        this.log(`screenshot is ${shot.W}x${shot.H}, expected ${this.W}x${this.H}: retry ${this.sizeMismatches}`);
+        if (this.sizeMismatches === 4 || this.sizeMismatches === 20) await this.session.resize(this.W, this.H); // nudge it
+        if (this.sizeMismatches <= 60) this.#captureSoon(80);
+        return;
       }
+      this.sizeMismatches = 0;
       const full = this.forceFull || !this.sent || this.sent.length !== shot.rgb.length;
       const runs = full ? fullFrameRuns(shot.rgb, this.W, this.H) : diffToRuns(this.sent, shot.rgb, this.W, this.H);
       if (full || runs.length) {
@@ -332,6 +355,7 @@ export class LiveSession {
     this.closed = true;
     clearTimeout(this.ackTimer);
     clearTimeout(this.settleTimer);
+    for (const t of this.laterTimers) clearTimeout(t);
     this.session?.close('connection closed').catch?.(noop);
     this.conn.close?.();
   }

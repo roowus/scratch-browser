@@ -25,6 +25,7 @@ class FakeSession extends EventEmitter {
     this.img = solid(W, H, [255, 255, 255]);
   }
   async resize(W, H) {
+    this.stale = this.staleAfterResize ? { W: this.W, H: this.H, rgb: Uint8Array.from(this.img), left: this.staleAfterResize } : null;
     this.W = W;
     this.H = H;
     this.img = solid(W, H, [255, 255, 255]);
@@ -32,6 +33,10 @@ class FakeSession extends EventEmitter {
   }
   async screenshot() {
     this.shots++;
+    if (this.stale && this.stale.left > 0) {
+      this.stale.left--; // the compositor still hands out the picture of the OLD size
+      return { W: this.stale.W, H: this.stale.H, rgb: this.stale.rgb };
+    }
     return { W: this.W, H: this.H, rgb: Uint8Array.from(this.img) };
   }
   async navigate(t) { this.calls.push(['navigate', t]); return { ok: true }; }
@@ -331,5 +336,23 @@ test('settle pass ignores pixels that changed only slightly (the ghost is below 
   t.send('a,3');
   await t.sleep(500);
   assert.equal(t.frames.length, 3, 'no settle frame for a tiny colour change');
+  await teardown(t);
+});
+
+test('a stale screenshot of the old size after a resize is never sent; the right size follows', async () => {
+  const t = await setup();
+  t.fake.staleAfterResize = 3; // the next 3 screenshots after a resize are still the old size
+  t.send(`h,1,${W},${H}`);
+  await t.until(() => t.frames.length === 1);
+  t.send('a,1');
+  t.send('x,32,24'); // user switches mode
+  await t.until(() => t.frames.length === 2, 5000);
+  const f = decodeFrame(t.frames[1].payload);
+  assert.equal(f.W, 32, 'the frame must be at the size the project asked for');
+  assert.equal(f.H, 24);
+  assert.equal(f.flags & 1, 1);
+  assert.deepEqual(applyFrame(f, null), t.fake.img);
+  await t.sleep(400);
+  for (const fr of t.frames.slice(1)) assert.equal(decodeFrame(fr.payload).W, 32, 'no frame at the old size after the switch');
   await teardown(t);
 });

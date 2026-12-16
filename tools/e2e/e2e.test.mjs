@@ -271,6 +271,20 @@ describe('with a server', () => {
     assert.ok(Math.abs(Number(c.args[0]) - 300) <= 1 && Math.abs(Number(c.args[1]) - 150) <= 1, `got ${c.args}`);
   });
 
+  test('self-heal: frames of the wrong size make the project ask for its size again (and stop asking once it is right)', async () => {
+    // the project is in small mode here (480x336). A stale or wrong full-size frame lands, e.g. after a racy switch.
+    server.cursor = server.events.length;
+    await server.sendRaster(makeScene(960, 672), { W: 960, H: 672, clear: true });
+    const x = await server.nextEvent((e) => e.type === 'x', 8000);
+    assert.deepEqual(x.args, ['480', '336'], 'the project must re-request the size it wants');
+    // the fake server answers an x event with a full frame at that size
+    await server.waitFor(() => server.sentFrames.at(-1).clear && server.viewport.W === 480, 10000, 'corrective full frame');
+    await server.waitFor(() => server.acked >= server.seq, 20000, 'ack');
+    server.cursor = server.events.length;
+    await sleep(3500);
+    assert.equal(server.events.slice(server.cursor).filter((e) => e.type === 'x').length, 0, 'no more requests once the size is right');
+  });
+
   test('no page errors', () => {
     const errs = player.errors.filter((e) => !/interest-cohort|GL Driver|Permissions-Policy/.test(e));
     assert.deepEqual(errs, []);
