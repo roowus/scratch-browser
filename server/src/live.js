@@ -31,6 +31,8 @@ export class LiveSession {
     this.sessionOptions = opts.sessionOptions ?? {};
     this.makeSession = opts.makeSession ?? ((o) => new BrowserSession(o));
     this.ackTimeoutMs = opts.ackTimeoutMs ?? 30_000;
+    this.captureTimeoutMs = opts.captureTimeoutMs ?? 8_000; // a lost screenshot reply must not freeze the session
+    this.captureFailures = 0;
     this.settleMs = opts.settleMs ?? 600;
     this.log = opts.log ?? noop;
 
@@ -57,6 +59,7 @@ export class LiveSession {
     this.refineQueue = [];
     this.settleTimer = null;
     this.chain = Promise.resolve();
+    this.resizeChain = Promise.resolve(); // resizes run in order among themselves but never wait behind a slow navigation
     this.stats = { frames: 0, digits: 0, captures: 0 };
 
     conn.on('ready', () => conn.send([['☁ f0', '0'], ['☁ seq', '0'], ['☁ ev', ''], ['☁ st', 'waiting for the project...']]));
@@ -75,6 +78,7 @@ export class LiveSession {
     if (maxId > 0 && maxId < this.deduper.highest) this.deduper.reset();
     for (const ev of this.deduper.filter(parsed)) {
       if (ev.type === 'a') this.#onAck(Number(ev.args[0])); // never queue acks behind slow page actions
+      else if (ev.type === 'x' && this.started) this.resizeChain = this.resizeChain.then(() => this.#handle(ev)).catch((e) => this.log('event error', ev.type, e?.message)); // not behind a navigation
       else this.chain = this.chain.then(() => this.#handle(ev)).catch((e) => this.log('event error', ev.type, e?.message));
     }
   }
@@ -292,7 +296,12 @@ export class LiveSession {
     this.capturing = true;
     this.needCapture = false;
     try {
-      const shot = await this.session.screenshot();
+      let timer;
+      const shot = await Promise.race([
+        this.session.screenshot(),
+        new Promise((_, rej) => (timer = setTimeout(() => rej(new Error(`screenshot timed out after ${this.captureTimeoutMs} ms`)), this.captureTimeoutMs))),
+      ]).finally(() => clearTimeout(timer));
+      this.captureFailures = 0;
       this.stats.captures++;
       if (shot.W !== this.W || shot.H !== this.H) {
         // The page is not (yet) the size the project asked for: right after a resize the compositor can hand back a frame of the
@@ -302,7 +311,7 @@ export class LiveSession {
         this.sizeMismatches++;
         this.log(`screenshot is ${shot.W}x${shot.H}, expected ${this.W}x${this.H}: retry ${this.sizeMismatches}`);
         if (this.sizeMismatches === 4 || this.sizeMismatches === 20) await this.session.resize(this.W, this.H); // nudge it
-        if (this.sizeMismatches <= 60) this.#captureSoon(80);
+        this.#captureSoon(this.sizeMismatches <= 60 ? 80 : 1000); // never give up: nothing else would ask again
         return;
       }
       this.sizeMismatches = 0;
@@ -323,6 +332,8 @@ export class LiveSession {
       }
     } catch (e) {
       this.log('capture failed', e?.message);
+      // Nothing else would ask again (a lost screenshot changes no DOM): retry, backing off so a dead page cannot spin.
+      if (++this.captureFailures <= 20) this.#captureSoon(Math.min(2000, 100 * this.captureFailures));
     } finally {
       this.capturing = false;
       this.#pump();

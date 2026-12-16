@@ -845,12 +845,18 @@ export class BrowserSession extends EventEmitter {
     try {
       // CDP PNG with optimizeForSpeed: pixel-identical to page.screenshot but 1.2x to 2.1x faster (docs/perf.md section 2)
       this.#cdp ??= await this.#context.newCDPSession(page);
-      const shot = await this.#cdp.send('Page.captureScreenshot', {
-        format: 'png',
-        optimizeForSpeed: true,
-        fromSurface: true,
-        captureBeyondViewport: false,
-      });
+      // A screenshot requested while the page reloads / navigates to the same URL can lose its reply: the CDP promise then NEVER
+      // settles and the whole session freezes (docs/latency-findings.md, Result 2). Give up after 3 s and use Playwright's own path.
+      let timer;
+      const shot = await Promise.race([
+        this.#cdp.send('Page.captureScreenshot', {
+          format: 'png',
+          optimizeForSpeed: true,
+          fromSurface: true,
+          captureBeyondViewport: false,
+        }),
+        new Promise((_, rej) => (timer = setTimeout(() => rej(new Error('CDP screenshot timed out')), 3000))),
+      ]).finally(() => clearTimeout(timer));
       png = Buffer.from(shot.data, 'base64');
     } catch {
       png = await page.screenshot({ type: 'png', timeout: 5000, animations: 'allow', caret: 'hide' });
