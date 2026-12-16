@@ -1,0 +1,7 @@
+frame_rate = 60
+no_miscellaneous_limits = true
+no_sprite_fencing = false
+frame_interpolation = false
+high_quality_pen = false
+stage_width = 480
+stage_height = 360
