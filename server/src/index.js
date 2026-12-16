@@ -3,6 +3,7 @@
 //   cd server && npm start                       # listens on ws://127.0.0.1:9080
 //   env: PORT, HOST, MAX_SESSIONS (default 4), START_URL (default https://example.com),
 //        PLAYER_FILE (the packaged player page to serve at /, default ../player/browser.html, built by scripts/run-local.sh),
+//        SETTLE_MS (600; 0 = off) idle time before drawing changed pixels a second time to remove faint burn-in,
 //        ALLOW_PRIVATE=1 (dev only: lets the browser reach localhost / private networks)
 //
 // The same port serves the player page over HTTP, so you can just open http://<host>:<port>/ and it connects back to
@@ -24,6 +25,7 @@ const maxSessions = Number(process.env.MAX_SESSIONS ?? 4);
 const startUrl = process.env.START_URL ?? 'https://example.com';
 const allowPrivateNetworks = process.env.ALLOW_PRIVATE === '1';
 const verbose = process.env.VERBOSE === '1';
+const settleMs = Number(process.env.SETTLE_MS ?? 600); // 0 disables the idle "settle pass" that removes faint burn-in
 const playerFile = process.env.PLAYER_FILE ?? fileURLToPath(new URL('../../player/browser.html', import.meta.url));
 
 let active = 0;
@@ -41,6 +43,7 @@ const server = await startCloudServer({
     console.log(`[${id}] connected (${active}/${maxSessions})`);
     const live = new LiveSession(conn, {
       startUrl,
+      settleMs,
       sessionOptions: { allowPrivateNetworks },
       log: verbose ? (...a) => console.log(`[${id}]`, ...a) : undefined,
     });

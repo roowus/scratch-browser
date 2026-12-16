@@ -10,13 +10,22 @@
 //    every redirect hop, workers and cross-origin iframes, and PINS the connection to the address it checked
 //    (this closes the DNS-rebinding window for browser traffic);
 //  * downloads, permissions, popups, dialogs and service workers are denied; WebRTC is restricted at launch.
+//
+// Browser fidelity (see stealth.js): unless STEALTH=0, the driver is `patchright` (a drop-in Playwright build without the
+// automation tells: no `Runtime.enable`, no `--enable-automation`, `navigator.webdriver` false) and every session gets one
+// coherent, ordinary-Chrome identity (UA + client hints + languages + timezone + screen + WebGL strings).
 
 import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
 import http from 'node:http';
+import { createRequire } from 'node:module';
 import net from 'node:net';
-import { chromium } from 'playwright';
+import path from 'node:path';
+import { chromium as stockChromium } from 'playwright';
+import { chromium as patchedChromium } from 'patchright';
 import sharp from 'sharp';
 import { checkUrl, normaliseInput, cachedResolver, defaultResolve } from './policy.js';
+import { stealthEnabled, buildProfile, initScript, needsInitScript, identityArgs, looksHeadless } from './stealth.js';
 
 export const LIMITS = {
   minW: 160,
@@ -51,25 +60,79 @@ export const LAUNCH_ARGS = [
   '--js-flags=--max-old-space-size=512',
 ];
 
+// `--disable-extensions` is itself something pages can notice and an ordinary Chrome does not pass.
+const STEALTH_LAUNCH_ARGS = LAUNCH_ARGS.filter((a) => a !== '--disable-extensions');
+
 /**
  * Chromium needs a (dummy) global proxy before it accepts per-context proxies. Each session then points its context at
- * its own FilteringProxy. Browsers passed in through the `browser` option must be launched with these options.
+ * its own FilteringProxy. Browsers passed in through the `browser` option must be launched with these options
+ * (`launchBrowser()` does that, and picks the right driver).
  */
-export const LAUNCH_OPTIONS = { headless: true, args: LAUNCH_ARGS, proxy: { server: 'http://per-context' } };
+export const LAUNCH_OPTIONS = {
+  headless: true,
+  args: stealthEnabled() ? STEALTH_LAUNCH_ARGS : LAUNCH_ARGS,
+  proxy: { server: 'http://per-context' },
+};
+
+let warnedShell = false;
+/** Browsers launchBrowser() had to start as the old headless shell (their client hints still say "HeadlessChrome"). */
+const headlessShells = new WeakSet();
+export const isHeadlessShell = (browser) => headlessShells.has(browser);
+
+/** Major version of the Chromium that patchright downloads (read from its browsers.json), or null. */
+function bundledChromiumMajor() {
+  try {
+    const dir = path.dirname(createRequire(import.meta.url).resolve('patchright-core'));
+    const list = JSON.parse(readFileSync(path.join(dir, 'browsers.json'), 'utf8')).browsers;
+    return Number(String(list.find((b) => b.name === 'chromium').browserVersion).split('.')[0]) || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Launch a Chromium with LAUNCH_OPTIONS. With stealth on:
+ *  * the full Chromium in "new headless" mode is preferred (the same code as desktop Chrome: real plugins, `window.chrome`,
+ *    no "HeadlessChrome" client-hint brand, ...); if that build cannot start here (missing system libraries) the old
+ *    headless shell is used and BrowserSession patches the gaps. BROWSER_CHANNEL=chrome uses an installed Google Chrome.
+ *  * the identity (UA, languages) is set with browser-wide switches, which needs the browser's major version; that is
+ *    read from patchright's browsers.json, and the browser is restarted once if the real version turns out different.
+ */
+export async function launchBrowser(options = LAUNCH_OPTIONS) {
+  if (!stealthEnabled()) return stockChromium.launch(options);
+  const channel = process.env.BROWSER_CHANNEL || 'chromium';
+  const start = async (opts, major) => {
+    const args = major ? [...opts.args, ...identityArgs(buildProfile({ browserVersion: `${major}.0.0.0` }))] : opts.args;
+    const b = await patchedChromium.launch({ ...opts, args });
+    const real = Number(b.version().split('.')[0]);
+    if (major === real) return b;
+    await b.close();
+    return start(opts, real);
+  };
+  try {
+    return await start({ ...options, channel }, bundledChromiumMajor());
+  } catch (err) {
+    if (!warnedShell) {
+      warnedShell = true;
+      console.warn(`[session] could not start channel "${channel}" (${String(err.message).split('\n')[0]}); using the headless shell, which looks less like a normal Chrome`);
+    }
+    const b = await start(options, bundledChromiumMajor());
+    headlessShells.add(b);
+    return b;
+  }
+}
 
 let browserPromise = null;
 
 /** The one shared Chromium. Launched lazily; relaunched if it died. */
 export function getBrowser() {
   if (!browserPromise) {
-    const p = chromium
-      .launch(LAUNCH_OPTIONS)
-      .then((b) => {
-        b.on('disconnected', () => {
-          if (browserPromise === p) browserPromise = null;
-        });
-        return b;
+    const p = launchBrowser().then((b) => {
+      b.on('disconnected', () => {
+        if (browserPromise === p) browserPromise = null;
       });
+      return b;
+    });
     browserPromise = p;
     p.catch(() => {
       if (browserPromise === p) browserPromise = null;
@@ -330,7 +393,9 @@ const MUTATION_COUNTER_SCRIPT = `(() => {
  *  pollMs             poll interval for page changes (0 = off, default 250)
  *  pollAlways         emit 'dirty' on every poll even if no DOM mutation was seen (canvas/video/animations)
  *  debounceMs         coalesce 'dirty' events (default 40)
- *  userAgent          override the user agent
+ *  userAgent          override the user agent string
+ *  stealth            ordinary-Chrome identity (default: on unless env STEALTH=0, see stealth.js)
+ *  timezoneId         override env BROWSER_TIMEZONE (default: the server's timezone). The locale is BROWSER_LOCALE (default en-US).
  *  dial               TESTS ONLY. (address, port) => [address, port]; lets the proxy connect somewhere else than the checked address
  */
 export class BrowserSession extends EventEmitter {
@@ -373,6 +438,8 @@ export class BrowserSession extends EventEmitter {
       pollAlways: false,
       debounceMs: 40,
       userAgent: null,
+      stealth: stealthEnabled(),
+      timezoneId: undefined,
       dial: null,
       ...opts,
     };
@@ -405,9 +472,14 @@ export class BrowserSession extends EventEmitter {
     this.H = size.H;
     try {
       const browser = this.#opts.browser ?? (await getBrowser());
-      const ua =
-        this.#opts.userAgent ??
-        `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${browser.version().split('.')[0]}.0.0.0 Safari/537.36 ScratchBrowser/1.0`;
+      // Identity: with stealth, one coherent ordinary-Chrome profile (see stealth.js); without, the previous behaviour.
+      const profile = this.#opts.stealth ? buildProfile({ browserVersion: browser.version(), timezoneId: this.#opts.timezoneId }) : null;
+      const identity = profile
+        ? { timezoneId: profile.timezoneId, screen: profile.screen }
+        : { locale: 'en-US', userAgent: `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${browser.version().split('.')[0]}.0.0.0 Safari/537.36 ScratchBrowser/1.0` };
+      // With stealth the UA and languages come from browser-wide switches (see launchBrowser); setting them per context
+      // would make Playwright re-send its own, incomplete client-hint override that workers and iframes would then see.
+      if (this.#opts.userAgent) identity.userAgent = this.#opts.userAgent;
       this.#proxy = new FilteringProxy({
         check: (host) => this.#check(`http://${host.includes(':') ? `[${host}]` : host}/`),
         onBlocked: (b) => {
@@ -421,8 +493,7 @@ export class BrowserSession extends EventEmitter {
         proxy: { server: `http://127.0.0.1:${this.#proxy.port}`, bypass: '<-loopback>' },
         viewport: { width: this.W, height: this.H },
         deviceScaleFactor: 1,
-        userAgent: ua,
-        locale: 'en-US',
+        ...identity,
         acceptDownloads: false,
         serviceWorkers: 'block',
         permissions: [],
@@ -440,6 +511,7 @@ export class BrowserSession extends EventEmitter {
         if (this.#page && p !== this.#page) p.close().catch(() => {});
       });
       this.#page = await this.#context.newPage();
+      if (profile) await this.#repairIdentity(this.#page, profile, browser);
       this.#hookPage(this.#page);
       this.#browser = browser;
       browser.on('disconnected', this.#onDisconnected);
@@ -450,6 +522,28 @@ export class BrowserSession extends EventEmitter {
       throw err;
     }
     this.#markDirty();
+  }
+
+  /**
+   * Normally the browser-wide switches already give every page the right identity and nothing is injected. If the
+   * browser still says "headless" (it was started without them, or it is the old headless shell whose client hints say
+   * "HeadlessChrome") fall back to a CDP override of this page (right for the page and its same-process frames, not
+   * for workers) plus an init script that fills in what the old build lacks. Only needed when something is wrong.
+   */
+  async #repairIdentity(page, profile, browser) {
+    // (navigator.userAgentData does not exist on about:blank, so the client hints cannot be inspected here.)
+    const userAgent = await page.evaluate(() => navigator.userAgent);
+    const shell = headlessShells.has(browser) || looksHeadless({ userAgent });
+    if (shell) {
+      this.#cdp ??= await this.#context.newCDPSession(page);
+      await this.#cdp.send('Emulation.setUserAgentOverride', {
+        userAgent: this.#opts.userAgent ?? profile.userAgent,
+        acceptLanguage: profile.acceptLanguage,
+        platform: profile.platform,
+        userAgentMetadata: profile.uaMetadata,
+      });
+    }
+    if (needsInitScript(profile, { shell })) await this.#context.addInitScript(initScript(profile, { shell }));
   }
 
   // -------------------------------------------------------------------------------------------
@@ -572,7 +666,8 @@ export class BrowserSession extends EventEmitter {
     if (this.#closed || this.#polling || !this.#page) return;
     this.#polling = true;
     try {
-      const sig = await this.#page.evaluate(() => `${window.__sbm | 0}|${window.scrollX}|${window.scrollY}|${document.readyState}`);
+      // patchright evaluates in an isolated world by default; the mutation counter lives in the page's own world.
+      const sig = await this.#page.evaluate(() => `${window.__sbm | 0}|${window.scrollX}|${window.scrollY}|${document.readyState}`, undefined, { isolatedContext: false });
       if (this.#closed) return;
       const [m] = sig.split('|');
       const changed = sig !== this.#lastScroll || Number(m) !== this.#lastMutations;

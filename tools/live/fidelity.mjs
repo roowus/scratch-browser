@@ -21,6 +21,7 @@ const { values: opt } = parseArgs({
     url: { type: 'string', default: 'https://news.ycombinator.com' },
     out: { type: 'string', default: '/tmp/fidelity' },
     settle: { type: 'string', default: '3500' },
+    stress: { type: 'boolean', default: false }, // only run the rapid-toggle stress sequences
   },
 });
 fs.mkdirSync(opt.out, { recursive: true });
@@ -60,14 +61,24 @@ async function check(label) {
   const stage = await readStage(canvas);
   const W = live.W;
   const H = live.H;
-  const drawn = crop(stage.data, stage.W, BAR, H);
-  const believed = live.sent;
+  const f = Math.max(1, Math.round(stage.W / W)); // 1 in full mode, 2 in small mode
+  const drawn = crop(stage.data, stage.W, BAR, H * f);
+  let believed = live.sent;
+  if (f > 1) {
+    // small mode: every scene pixel is drawn as an f x f block
+    const up = new Uint8Array(W * f * H * f * 3);
+    for (let y = 0; y < H * f; y++) for (let x = 0; x < W * f; x++) {
+      const src = (Math.floor(y / f) * W + Math.floor(x / f)) * 3;
+      up.set(believed.subarray(src, src + 3), (y * W * f + x) * 3);
+    }
+    believed = up;
+  }
   const st = diffStats(drawn, believed);
   step++;
   const prefix = path.join(opt.out, `${step}-${label.replace(/\W+/g, '_')}`);
-  const raw = (b) => sharp(Buffer.from(b.buffer, b.byteOffset, b.length), { raw: { width: W, height: H, channels: 3 } }).png().toBuffer();
+  const raw = (b) => sharp(Buffer.from(b.buffer, b.byteOffset, b.length), { raw: { width: W * f, height: H * f, channels: 3 } }).png().toBuffer();
   const cmp = await makeComparison(await raw(believed), await raw(drawn), prefix);
-  console.log(`${stamp()} ${label.padEnd(18)} frames=${live.stats.frames} seq=${live.seq}  mean=${st.mae.toFixed(2)}  bad=${st.badPct.toFixed(2)}%  worst area ${cmp.zoomArea}`);
+  console.log(`${stamp()} ${label.padEnd(18)} scene=${W}x${H} frames=${live.stats.frames} seq=${live.seq}  mean=${st.mae.toFixed(2)}  bad=${st.badPct.toFixed(2)}%  worst area ${cmp.zoomArea}`);
   return st;
 }
 
@@ -78,6 +89,23 @@ const click = async (x, y) => {
 };
 
 await check('1 load');
+if (opt.stress) {
+  // rapid toggles: click Small/Full again before the previous switch has finished drawing
+  for (let round = 1; round <= 3; round++) {
+    await click(862, 24);
+    await sleep(120 * round);
+    await click(862, 24);
+    await sleep(120 * round);
+    await click(862, 24);
+    await check(`S${round} 3 quick toggles`);
+    await click(862, 24); // back to the other mode
+    await sleep(700);
+    await click(222, 150); // click into the page right after switching
+    await sleep(200);
+    await click(862, 24);
+    await check(`S${round} toggle+click+toggle`);
+  }
+} else {
 await click(222, 67);
 await check('2 click new');
 await click(46, 24); // back button
@@ -88,6 +116,17 @@ await click(264, 67);
 await check('5 click past');
 await click(113, 24);
 await check('6 reload again');
+await click(862, 24); // Small
+await check('7 small mode');
+await click(862, 24); // Full again
+await check('8 full mode');
+await click(862, 24);
+await check('9 small again');
+await click(222, 67); // click inside the page while small
+await check('10 click (small)');
+await click(862, 24);
+await check('11 full again');
+}
 console.log(`images in ${opt.out} (NN-*-compare.png = server believes | stage shows, -heatmap.png, -zoom.png)`);
 await context.close();
 await browser.close();

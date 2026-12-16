@@ -3,8 +3,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import net from 'node:net';
 import http from 'node:http';
-import { chromium } from 'playwright';
-import { BrowserSession, getBrowser, closeBrowser, mapKey, LIMITS, LAUNCH_OPTIONS, FilteringProxy, parseHostPort } from '../src/session.js';
+import { BrowserSession, getBrowser, closeBrowser, mapKey, LIMITS, launchBrowser, FilteringProxy, parseHostPort } from '../src/session.js';
 import { startFixture } from './fixtures/site.js';
 
 let fixture;
@@ -285,7 +284,7 @@ bt('with the default options the loopback fixture is refused', async (t) => {
 
 bt('a redirect from an allowed url to a blocked one is aborted', async (t) => {
   // "allowed.test" resolves (for the policy) to a public IP, and the proxy is told to actually dial the loopback fixture.
-  const browser = await chromium.launch(LAUNCH_OPTIONS);
+  const browser = await launchBrowser();
   t.after(() => browser.close());
   const resolve = async (host) => {
     if (host === 'allowed.test') return ['93.184.216.34'];

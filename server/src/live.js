@@ -20,7 +20,9 @@ const noop = () => {};
 export class LiveSession {
   /**
    * @param conn  a CloudConnection (server/src/cloud.js)
-   * @param opts  { startUrl, sessionOptions, makeSession, ackTimeoutMs, log }
+   * @param opts  { startUrl, sessionOptions, makeSession, ackTimeoutMs, settleMs, log }
+   *   settleMs: once the page has been idle this long, redraw the pixels touched since the last settle once more
+   *   (0 disables). One pen pass covers 99.2% of a pixel, so ~0.8% of the old colour would otherwise remain.
    */
   constructor(conn, opts = {}) {
     this.conn = conn;
@@ -28,6 +30,7 @@ export class LiveSession {
     this.sessionOptions = opts.sessionOptions ?? {};
     this.makeSession = opts.makeSession ?? ((o) => new BrowserSession(o));
     this.ackTimeoutMs = opts.ackTimeoutMs ?? 30_000;
+    this.settleMs = opts.settleMs ?? 600;
     this.log = opts.log ?? noop;
 
     this.deduper = new EventDeduper();
@@ -39,11 +42,17 @@ export class LiveSession {
     this.queue = []; // payloads waiting for their turn (a diff split over several frames)
     this.sent = null; // RGB the project has (or will have once the queue is drained)
     this.forceFull = true;
+    this.lastFullAt = 0;
     this.needCapture = false;
     this.capturing = false;
     this.closed = false;
     this.started = false;
     this.ackTimer = null;
+    // settle pass state: which pixels were drawn since the last settle, and the (current-truth) payloads still to send
+    this.touched = null; // Uint8Array(W*H)
+    this.touchedAny = false;
+    this.refineQueue = [];
+    this.settleTimer = null;
     this.chain = Promise.resolve();
     this.stats = { frames: 0, digits: 0, captures: 0 };
 
@@ -81,8 +90,14 @@ export class LiveSession {
     switch (ev.type) {
       case 'h':
         return this.#hello(Number(a[0]), Number(a[1]), Number(a[2]));
-      case 'x':
-        return this.#resize(Number(a[0]), Number(a[1]), true);
+      case 'x': {
+        const W = Number(a[0]);
+        const H = Number(a[1]);
+        // The project also sends `x` when it notices a seq jump. If the size is unchanged and we queued a full frame a moment
+        // ago, that request is just an echo of the same event: do not start another full repaint.
+        if (W === this.W && H === this.H && (this.forceFull || Date.now() - this.lastFullAt < 3000)) return;
+        return this.#resize(W, H, true);
+      }
       case 'n': {
         const r = await this.session?.navigate(String(a[0]));
         if (r && !r.ok) this.#status(`cannot open: ${r.error ?? 'blocked'}`);
@@ -120,7 +135,9 @@ export class LiveSession {
     if (restart) {
       // Project restarted (green flag again): it counts frames from 0 and has an empty pen layer.
       this.seq = 0;
+      this.inFlight = 0;
       this.queue = [];
+      this.#clearSettle();
       clearTimeout(this.ackTimer);
     }
     await this.#resize(W, H, true);
@@ -146,9 +163,12 @@ export class LiveSession {
       this.W = this.session.W || W;
       this.H = this.session.H || H;
     }
+    // Drop what has not been written yet, but do NOT forget the frame that is already in flight (a resize used to zero
+    // `inFlight` and write the next frame at once: the project then saw a seq jump, asked for yet another full frame, and
+    // a toggle turned into a storm of full repaints in which stale old-size frames could land after the switch).
+    // The full frame at the new size simply waits for the ack of the one in flight (or the ack timeout).
     this.queue = [];
-    this.inFlight = 0;
-    clearTimeout(this.ackTimer);
+    this.#clearSettle();
     if (full) this.forceFull = true;
     this.needCapture = true;
     this.#pump();
@@ -162,9 +182,77 @@ export class LiveSession {
 
   #pump() {
     if (this.closed || !this.started || this.inFlight) return;
-    if (this.queue.length) return this.#sendNext();
-    if (this.needCapture && !this.capturing) void this.#capture();
+    if (this.queue.length) return this.#sendNext(this.queue.shift());
+    if (this.needCapture && !this.capturing) return void this.#capture(); // real changes always pre-empt the settle pass
+    if (this.capturing) return;
+    if (this.refineQueue.length) return this.#sendNext(this.refineQueue.shift());
+    this.#scheduleSettle();
   }
+
+  // ------------------------------------------------------------------ settle pass
+
+  #markTouched(runs, full) {
+    if (this.settleMs <= 0) return;
+    const n = this.W * this.H;
+    if (!this.touched || this.touched.length !== n) this.touched = new Uint8Array(n);
+    if (full) this.touched.fill(1);
+    else for (const r of runs) this.touched.fill(1, r.y * this.W + r.x, r.y * this.W + r.x + r.w);
+    this.touchedAny = true;
+  }
+
+  #clearSettle() {
+    clearTimeout(this.settleTimer);
+    this.settleTimer = null;
+    this.refineQueue = [];
+    this.touched?.fill(0);
+    this.touchedAny = false;
+  }
+
+  #scheduleSettle() {
+    if (this.settleMs <= 0 || !this.touchedAny || this.settleTimer) return;
+    this.settleTimer = setTimeout(() => {
+      this.settleTimer = null;
+      if (this.closed || this.inFlight || this.queue.length || this.needCapture || this.capturing) return;
+      this.#buildRefine();
+      this.#pump();
+    }, this.settleMs);
+  }
+
+  /** Runs of the CURRENT truth (`this.sent`) for every pixel touched since the last settle. Drawing any subset of these is
+   *  always consistent with `sent`, so the pass can be abandoned part-way when the page changes. */
+  #buildRefine() {
+    const { W, H, sent, touched } = this;
+    this.touchedAny = false;
+    if (!sent || !touched) return;
+    const runs = [];
+    for (let y = 0; y < H; y++) {
+      let x = 0;
+      while (x < W) {
+        let p = y * W + x;
+        if (!touched[p]) {
+          x++;
+          continue;
+        }
+        const r = sent[p * 3];
+        const g = sent[p * 3 + 1];
+        const b = sent[p * 3 + 2];
+        let x2 = x + 1;
+        while (x2 < W) {
+          p = y * W + x2;
+          if (!touched[p] || sent[p * 3] !== r || sent[p * 3 + 1] !== g || sent[p * 3 + 2] !== b) break;
+          x2++;
+        }
+        runs.push({ x, y, w: x2 - x, rgb: (r << 16) | (g << 8) | b });
+        x = x2;
+      }
+    }
+    touched.fill(0);
+    if (!runs.length) return;
+    this.refineQueue = encodeFrames({ W, H, runs, clear: false });
+    this.log(`settle: ${runs.length} runs -> ${this.refineQueue.length} frame(s)`);
+  }
+
+  // ------------------------------------------------------------------ capture
 
   async #capture() {
     this.capturing = true;
@@ -183,8 +271,13 @@ export class LiveSession {
       if (full || runs.length) {
         const payloads = encodeFrames({ W: this.W, H: this.H, runs, clear: full });
         this.queue.push(...payloads);
+        if (full) this.lastFullAt = Date.now();
         this.sent = shot.rgb;
         this.forceFull = false;
+        this.refineQueue = []; // anything unsent was drawn from the previous picture: stale now
+        clearTimeout(this.settleTimer);
+        this.settleTimer = null;
+        this.#markTouched(runs, full);
         this.log(`capture: ${full ? 'full' : 'diff'} ${runs.length} runs -> ${payloads.length} frame(s)`);
       }
     } catch (e) {
@@ -195,8 +288,9 @@ export class LiveSession {
     }
   }
 
-  #sendNext() {
-    const payload = this.queue.shift();
+  #sendNext(payload) {
+    clearTimeout(this.settleTimer);
+    this.settleTimer = null;
     this.seq++;
     this.inFlight = this.seq;
     this.stats.frames++;
@@ -208,6 +302,7 @@ export class LiveSession {
       this.log(`no ack for frame ${this.inFlight}, resending a full frame`);
       this.inFlight = 0;
       this.queue = [];
+      this.#clearSettle();
       this.forceFull = true;
       this.needCapture = true;
       this.#pump();
@@ -218,6 +313,7 @@ export class LiveSession {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.ackTimer);
+    clearTimeout(this.settleTimer);
     this.session?.close('connection closed').catch?.(noop);
     this.conn.close?.();
   }

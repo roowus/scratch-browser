@@ -58,7 +58,7 @@ async function setup(liveOpts = {}) {
   const server = await startCloudServer({
     port: 0,
     onConnection: (conn) => {
-      live = new LiveSession(conn, { makeSession: () => fake, ...liveOpts });
+      live = new LiveSession(conn, { makeSession: () => fake, settleMs: 0, ...liveOpts });
     },
   });
   const ws = new WebSocket(`ws://127.0.0.1:${server.port}`);
@@ -251,5 +251,69 @@ test('page status text is forwarded to the project', async () => {
   await t.until(() => t.frames.length === 1);
   t.fake.emit('status', 'Example Domain - https://example.com/');
   await t.until(() => t.statuses.includes('Example Domain - https://example.com/'));
+  await teardown(t);
+});
+
+test('settle pass: once idle, the touched pixels are drawn a second time (current content, no clear)', async () => {
+  const t = await setup({ settleMs: 120 });
+  t.send(`h,1,${W},${H}`);
+  await t.until(() => t.frames.length === 1);
+  let screen = applyFrame(decodeFrame(t.frames[0].payload), null);
+  t.send('a,1');
+  await t.until(() => t.frames.length === 2); // the settle pass
+  const settle = decodeFrame(t.frames[1].payload);
+  assert.equal(settle.flags & 1, 0, 'settle must not clear');
+  assert.deepEqual(applyFrame(settle, screen), t.fake.img);
+
+  // a small change is settled too, and only its pixels are redrawn
+  t.send('a,2');
+  t.fake.paint(5, 5, 4, 2, [10, 20, 30]);
+  t.fake.emit('dirty');
+  await t.until(() => t.frames.length === 3);
+  screen = applyFrame(decodeFrame(t.frames[2].payload), applyFrame(settle, screen));
+  t.send('a,3');
+  await t.until(() => t.frames.length === 4);
+  const settle2 = decodeFrame(t.frames[3].payload);
+  assert.equal(settle2.rects.length, 2, 'two rows of one run each');
+  assert.ok(settle2.rects.every((r) => r.rgb === 0x0a141e && r.w === 4));
+  t.send('a,4');
+  await t.sleep(400);
+  assert.equal(t.frames.length, 4, 'nothing left to settle, no endless loop');
+  await teardown(t);
+});
+
+test('a real change pre-empts the settle pass and stale settle frames are never drawn after it', async () => {
+  const t = await setup({ settleMs: 100 });
+  t.send(`h,1,${W},${H}`);
+  await t.until(() => t.frames.length === 1);
+  t.send('a,1');
+  await t.until(() => t.frames.length === 2); // settle frame in flight
+  t.fake.paint(0, 0, 8, 8, [250, 0, 0]);
+  t.fake.emit('dirty');
+  t.send('a,2');
+  await t.until(() => t.frames.length === 3);
+  const third = decodeFrame(t.frames[2].payload);
+  assert.equal(third.rects.length, 8, 'the real change (8 rows) comes next');
+  assert.ok(third.rects.every((r) => r.rgb === 0xfa0000));
+  await teardown(t);
+});
+
+test('a resize waits for the frame in flight instead of overtaking it, and duplicate resyncs do not repeat the repaint', async () => {
+  const t = await setup();
+  t.send(`h,1,${W},${H}`);
+  await t.until(() => t.frames.length === 1);
+  // frame 1 is NOT acked yet when the user toggles Small mode, and the project echoes the request twice
+  t.send('x,32,24');
+  t.send('x,32,24', 'x,32,24');
+  await t.sleep(300);
+  assert.equal(t.frames.length, 1, 'must not write frame 2 before frame 1 was acked');
+  t.send('a,1');
+  await t.until(() => t.frames.length === 2);
+  const f = decodeFrame(t.frames[1].payload);
+  assert.equal(f.W, 32);
+  assert.equal(f.flags & 1, 1);
+  t.send('a,2');
+  await t.sleep(300);
+  assert.equal(t.frames.length, 2, 'the echoed resyncs must not trigger more full frames');
   await teardown(t);
 });
