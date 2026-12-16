@@ -141,3 +141,17 @@ What to take from it:
   browser facts; `server/test/player.test.js` covers the route.
 * Only standard Scratch blocks are used, plus the `is turbowarp?` and `is compiled?` reporters, so the project also runs in
   plain Scratch (about 10x slower, and then it says "compiled: no" / "TurboWarp: NO").
+
+## Measured on the user's machine (2026-12-16, TurboWarp, compiled, 960x720)
+| Test | Result |
+|---|---|
+| (a) dots | 27,955,804 strokes/s (691,271 per frame at 40.4 fps) |
+| (b) our runs (goto, down, goto, up) | 16,265,188 runs/s (460,847 per frame, 35.3 fps) |
+| (c) 80,000 runs: decode only / decode + draw | 0.01 s (10.0M runs/s) / 0.02 s (5.0M runs/s) |
+| (d) 3D game load, 36,000 dots/frame | 62.5 fps (2.25M dots/s) |
+| (e) game arithmetic, no pen | 1.3 ms per frame |
+
+Verdict: drawing is about 930x faster than the headless test server (software GL, ~30k strokes/s). A whole busy page
+(80k runs) decodes and draws in ~20 ms, so the Scratch side is NOT the bottleneck on a real GPU. The time a user feels is the
+pipeline around it: change detection, screenshot, diff/encode, WebSocket transfer, and the acknowledgement round trip.
+Stroke-count reductions (background stroke, merged rows) only matter for much weaker devices.
