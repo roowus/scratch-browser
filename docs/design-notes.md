@@ -61,3 +61,13 @@ Already done: unchanged pixels are never sent (server/src/diff.js).
 - Full 960x672 page (Hacker News, ~88k runs): about 6 to 10 s to draw. A click that loads a new page: about 6 s.
 - Pages with animations (e.g. Wikipedia's donation banner) produce a steady stream of small diffs.
 - One frame in flight plus the 50 ms upstream throttle caps the frame rate at roughly 15 fps.
+
+## Burn-in and scan lines (user report, root cause found)
+- Symptom: old page content shows through after a refresh, and CRT-like horizontal stripes.
+- Cause: HQ pen draws the pen layer at SCREEN resolution. At a non-integer window scale a 1px-high line only partly covers
+  the screen pixels along its edges, so a redraw blends with what was there, and we only redraw changed rows.
+  Measured with tools/live/burnin.mjs at 1.184x: HQ pen = 10.1% of pixels off, scan lines 0.8; normal pen = 0% / 0.
+- Fix: normal pen (high_quality_pen = false). Trade-off: no extra real pixels when the window is bigger than the stage.
+  To get more detail on big screens use a bigger STAGE (e.g. 1280x960) with the same code, as a future quality setting.
+- Remaining faint residue: one pen pass covers 99.2%, so ~0.8% of the old colour remains (about 2 levels on black text).
+  Idea: a cheap "settle pass" that re-sends the recent diffs once the page is idle.

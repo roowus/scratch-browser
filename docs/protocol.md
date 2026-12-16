@@ -74,7 +74,7 @@ pen size = (h - 0.016) * k                         # trimmed: never exactly 1 or
 No ox/oy offsets are needed. The project MUST have sprite fencing disabled (`no_sprite_fencing = true`), otherwise column 0 and the top row
 are not drawn. One draw pass gives mean error 0.69/255 (max 3). `h > 1` groups are not calibrated (round pen ends leave the corners
 uncovered), so servers must keep emitting `h = 1` until that is solved. Choose scene sizes so that `k` is a multiple of 0.25
-(`k = 2/3` and `4/3` are measurably worse for reasons not understood). High-quality pen must be on, otherwise only `k = 1` is accurate.
+(`k = 2/3` and `4/3` are measurably worse for reasons not understood). High-quality pen must be OFF: with it on, any window scale that is not an exact integer gives scan lines and old content burning through (measured: 10% of pixels off at 1.18x, `tools/live/burnin.mjs`). With the normal pen the pen layer is the stage's own pixel grid and the player scales the finished picture. `k = 1` and `k = 2` (small mode) are the supported scales.
 Calibration values live as variables at the top of the project (`proc tunables` in `scratch/browser/main.gs`).
 
 The project has a fixed-height **chrome bar** (`BAR` = 48 stage units) at the top of the stage for the URL field and buttons.

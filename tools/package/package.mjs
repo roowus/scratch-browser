@@ -6,7 +6,7 @@
 // is how you run the project locally (and how we test without publishing anything).
 //
 // usage: node tools/package/package.mjs --sb3 scratch/browser/browser.sb3 --out /tmp/browser.html
-//          [--cloud ws://127.0.0.1:9080] [--width 960] [--height 720] [--no-hqpen] [--fps 60] [--no-autoplay]
+//          [--cloud ws://127.0.0.1:9080] [--width 960] [--height 720] [--hqpen] [--fps 60] [--no-autoplay]
 //
 // Then start the server and open the HTML file (file:// works) in a browser.
 
@@ -27,7 +27,7 @@ const { values: opt } = parseArgs({
     width: { type: 'string', default: '960' },
     height: { type: 'string', default: '720' },
     fps: { type: 'string', default: '60' },
-    'no-hqpen': { type: 'boolean', default: false },
+    hqpen: { type: 'boolean', default: false }, // normal pen by default, see scratch/browser/goboscript.toml
     'no-autoplay': { type: 'boolean', default: false },
     title: { type: 'string', default: 'Scratch Browser' },
   },
@@ -45,7 +45,7 @@ o.target = 'html';
 o.stageWidth = Number(opt.width);
 o.stageHeight = Number(opt.height);
 o.framerate = Number(opt.fps);
-o.highQualityPen = !opt['no-hqpen'];
+o.highQualityPen = opt.hqpen;
 o.miscLimits = false; // "no miscellaneous limits" (needed for tiny sprite sizes etc.)
 o.autoplay = !opt['no-autoplay'];
 o.projectId = opt['project-id'];
