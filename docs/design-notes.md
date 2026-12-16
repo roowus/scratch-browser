@@ -23,7 +23,7 @@ Things we decided to defer. Not part of the MVP, but we should not forget them.
   frames in batches rather than one per frame.
 - Turbo mode makes no measurable difference (hot paths already run inside "run without screen refresh").
 - goboscript deletes cloud variables that are never read; keep a read of every write-only variable.
-- The pen's coordinate grid is offset half a pixel from the stage's pixel grid.
+- (superseded) the half-pixel offset: see docs/calibration.md.
 
 ## Draw order: scanline vs grouped by colour (user idea)
 - Today the spike draws in scanline order, and every rect does a `set pen color`, a pen-size set and two `goto`s.
@@ -37,9 +37,9 @@ Things we decided to defer. Not part of the MVP, but we should not forget them.
   (HQ on: mean error 1.5/255; HQ off: 42/255, the pen layer stays 480x360 and is upscaled).
 - So the design is: big logical stage + HQ pen, and a scale factor `k` (pen units per scene pixel) chosen per quality
   mode. The stage size is fixed per project, but `k` can change at runtime.
-- Pen offsets are NOT constant (vertical offset in scene pixels, best value): 1:1 stage -> -0.5 (HQ on or off);
-  2x display with HQ -> about 0; x offset barely matters. Hypothesis: depends on pen diameter parity in stage units.
-  OPEN: calibrate per (scale, pen size), or find the rule, before the real renderer.
+- SOLVED (see docs/calibration.md): the "offsets" were an artefact. Scratch shifts a pen line by 0.5 stage units only when its
+  diameter is exactly 1 or 3. Trim the pen size to (h - 0.016) * k, use no offsets, extend the right end by 0.02, turn sprite
+  fencing off, one pass: mean error 0.69/255, max 3, for k = 0.25 multiples. h > 1 is still uncalibrated.
 - Turbo mode: no measurable effect.
 
 ## Speed ideas queue (ordered by expected payoff; measure each)
@@ -56,3 +56,8 @@ So the lever is FEWER STROKES, not faster parsing.
 7. Scrolling: only the newly revealed strip is cheap; shifting existing pixels is not something the pen can do. Needs design.
 8. Optional lossy colour merging (quality setting).
 Already done: unchanged pixels are never sent (server/src/diff.js).
+
+## Measured end to end (real server + real project + real TurboWarp, software GL, 4 cores)
+- Full 960x672 page (Hacker News, ~88k runs): about 6 to 10 s to draw. A click that loads a new page: about 6 s.
+- Pages with animations (e.g. Wikipedia's donation banner) produce a steady stream of small diffs.
+- One frame in flight plus the 50 ms upstream throttle caps the frame rate at roughly 15 fps.
