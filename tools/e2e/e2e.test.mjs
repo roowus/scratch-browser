@@ -200,6 +200,33 @@ describe('with a server', () => {
     assert.deepEqual((await server.nextEvent((e) => e.type === 'k')).args, ['enter']);
   });
 
+  test('Shift gives capitals and shifted symbols, punctuation works, Ctrl+key is ignored', async () => {
+    await player.page.mouse.move(box.x + 300, box.y + 300);
+    const kp = async (...keys) => {
+      server.cursor = server.events.length;
+      const [mods, key] = [keys.slice(0, -1), keys.at(-1)];
+      for (const m of mods) await player.page.keyboard.down(m);
+      await player.page.keyboard.press(key, { delay: 60 });
+      for (const m of mods.reverse()) await player.page.keyboard.up(m);
+      await sleep(350);
+      return server.events.slice(server.cursor).filter((e) => e.type === 'k').map((e) => e.args[0]);
+    };
+    assert.deepEqual(await kp('a'), ['a']);
+    assert.deepEqual(await kp('Shift', 'A'), ['A'], 'Shift+a is a capital');
+    assert.deepEqual(await kp('Shift', 'Z'), ['Z']);
+    // a real keyboard reports the produced character (event.key = '!') for Shift+1, so press that character
+    assert.deepEqual(await kp('Shift', '!'), ['!'], 'Shift+1');
+    assert.deepEqual(await kp('Shift', '@'), ['@']);
+    assert.deepEqual(await kp('Shift', ':'), [':']);
+    assert.deepEqual(await kp('.'), ['.']);
+    assert.deepEqual(await kp('-'), ['-']);
+    assert.deepEqual(await kp('/'), ['/']);
+    assert.deepEqual(await kp('Shift', '?'), ['?']);
+    assert.deepEqual(await kp('Shift', '"'), ['"']);
+    assert.deepEqual(await kp('Control', 'a'), [], 'Ctrl+a must not type an "a"');
+    assert.deepEqual(await kp('b'), ['b'], 'and the next plain key still works');
+  });
+
   test('the status text from st is drawn in the URL field', async () => {
     const before = await readStage(player.canvas);
     server.setStatus('Example Domain - https://example.com/');

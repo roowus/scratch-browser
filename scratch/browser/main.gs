@@ -421,9 +421,16 @@ onflag {
 }
 
 # ------------------------------------------ keys (hats) -------------------------------------------------
-proc on_key name {
+# TurboWarp reports the character the key produced: Shift+a arrives as "A", Shift+1 as "!". A `when key pressed` hat for
+# "a" matches both cases (Scratch upper-cases the argument), so letters ask `key_pressed("shift")` to send the right case;
+# shifted symbols and punctuation are separate keys, so they get hats of their own. Ctrl+<key> shortcuts are not supported
+# yet (no clipboard bridge), but must not type the bare letter either, so they are ignored.
+# Not available through Scratch keys at all: Tab, Alt, Meta (TurboWarp drops them).
+proc on_key name, upper {
     if fallback == 0 {
-        if $name == "up arrow" {
+        if key_pressed("control") {
+            # ignored on purpose
+        } elif $name == "up arrow" {
             scroll 0 - SCROLL_STEP;
         } elif $name == "down arrow" {
             scroll SCROLL_STEP;
@@ -431,13 +438,16 @@ proc on_key name {
             scroll 0 - floor(cur_h * PAGE_STEP);
         } elif $name == "page down" {
             scroll floor(cur_h * PAGE_STEP);
+        } elif key_pressed("shift") {
+            send_event "k," & $upper;
         } else {
             send_event "k," & $name;
         }
     }
 }
 
-%define KEY(name) onkey name { on_key name; }
+%define KEY(name) onkey name { on_key name, name; }
+%define LETTER(lower, upper) onkey lower { on_key lower, upper; }
 KEY("up arrow")
 KEY("down arrow")
 KEY("left arrow")
@@ -451,6 +461,12 @@ KEY("page down")
 KEY("home")
 KEY("end")
 KEY("delete")
-KEY("a") KEY("b") KEY("c") KEY("d") KEY("e") KEY("f") KEY("g") KEY("h") KEY("i") KEY("j") KEY("k") KEY("l") KEY("m")
-KEY("n") KEY("o") KEY("p") KEY("q") KEY("r") KEY("s") KEY("t") KEY("u") KEY("v") KEY("w") KEY("x") KEY("y") KEY("z")
+LETTER("a", "A") LETTER("b", "B") LETTER("c", "C") LETTER("d", "D") LETTER("e", "E") LETTER("f", "F") LETTER("g", "G")
+LETTER("h", "H") LETTER("i", "I") LETTER("j", "J") LETTER("k", "K") LETTER("l", "L") LETTER("m", "M") LETTER("n", "N")
+LETTER("o", "O") LETTER("p", "P") LETTER("q", "Q") LETTER("r", "R") LETTER("s", "S") LETTER("t", "T") LETTER("u", "U")
+LETTER("v", "V") LETTER("w", "W") LETTER("x", "X") LETTER("y", "Y") LETTER("z", "Z")
 KEY("0") KEY("1") KEY("2") KEY("3") KEY("4") KEY("5") KEY("6") KEY("7") KEY("8") KEY("9")
+# punctuation (US layout) and the symbols Shift produces on the number row and on the punctuation keys
+KEY("-") KEY("=") KEY("[") KEY("]") KEY("\\") KEY(";") KEY("'") KEY(",") KEY(".") KEY("/") KEY("`")
+KEY("!") KEY("@") KEY("#") KEY("$") KEY("%") KEY("^") KEY("&") KEY("*") KEY("(") KEY(")")
+KEY("_") KEY("+") KEY("{") KEY("}") KEY("|") KEY(":") KEY("\"") KEY("<") KEY(">") KEY("?") KEY("~")

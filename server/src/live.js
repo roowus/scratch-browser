@@ -92,8 +92,13 @@ export class LiveSession {
         return this.session?.click(a[0], a[1]);
       case 's':
         return this.session?.scroll(a[0], a[1], a[2]);
-      case 'k':
-        return this.session?.press(String(a[0]));
+      case 'k': {
+        const key = String(a[0]);
+        // The project sends "A" when Shift was held. BrowserSession.press() lower-cases letters (it maps Scratch key names), so
+        // capitals go through type(), which is case-sensitive and still fires keydown/keypress/keyup for that character.
+        if (/^[A-Z]$/.test(key)) return this.session?.type(key);
+        return this.session?.press(key);
+      }
       case 't':
         return this.session?.type(String(a[0]));
       case 'b':

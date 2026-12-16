@@ -186,6 +186,22 @@ test('input events reach the page once each, in order, even when snapshots repea
   await teardown(t);
 });
 
+test('Shift+letter arrives as a capital and is typed, other keys are pressed', async () => {
+  const t = await setup();
+  t.send(`h,1,${W},${H}`);
+  await t.until(() => t.frames.length === 1);
+  t.send('k,a', 'k,A', 'k,!', 'k,.', 'k,enter');
+  await t.until(() => t.fake.calls.filter((c) => c[0] !== 'resize').length >= 5);
+  assert.deepEqual(t.fake.calls.filter((c) => c[0] !== 'resize'), [
+    ['press', 'a'],
+    ['type', 'A'], // capital: typed, so the case survives
+    ['press', '!'],
+    ['press', '.'],
+    ['press', 'enter'],
+  ]);
+  await teardown(t);
+});
+
 test('a restarted project (ids start from 1 again) gets seq 1 and a full frame', async () => {
   const t = await setup();
   t.send(`h,1,${W},${H}`);
