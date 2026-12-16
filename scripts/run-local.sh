@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the Scratch project, package it as a player page, and start the server (which also serves the page).
 #   scripts/run-local.sh     then open  http://127.0.0.1:9080/   (on a remote machine: SSH tunnel, see below)
+#                            and  http://127.0.0.1:9080/bench  for the pen speed test (docs/bench.md; measures YOUR GPU)
 # Remote machine:  on your own computer run   ssh -L 9080:127.0.0.1:9080 <remote-host>   and open http://127.0.0.1:9080/
 # Env: PORT (9080) | HOST (127.0.0.1; 0.0.0.0 exposes it to the network) | START_URL | MAX_SESSIONS | ALLOW_PRIVATE=1 (dev only)
 #      OUT (~/scratch-browser-demo/browser.html): a second, standalone copy for file:// use on the SAME machine
@@ -18,12 +19,16 @@ PORT="${PORT:-9080}"
 CLOUD_URL="${CLOUD_URL:-ws://127.0.0.1:$PORT}"
 OUT="${OUT:-$HOME/scratch-browser-demo/browser.html}"
 SB3="${TMPDIR:-/tmp}/scratch-browser.sb3"
+BENCH_SB3="${TMPDIR:-/tmp}/scratch-browser-bench.sb3"
 
 echo "==> building the Scratch project"
 node tools/e2e/sb3.mjs "$SB3"
 echo "==> packaging the player page the server serves (connects back to wherever it was loaded from)"
 mkdir -p "$ROOT/player"
 node tools/package/package.mjs --sb3 "$SB3" --out "$ROOT/player/browser.html" --cloud "ws://__CLOUD_HOST__" --width 960 --height 720
+echo "==> building + packaging the pen speed test (served at /bench; it has no cloud variables and never uses the WebSocket)"
+goboscript build -i scratch/bench -o "$BENCH_SB3"
+node tools/package/package.mjs --sb3 "$BENCH_SB3" --out "$ROOT/player/bench.html" --cloud "ws://127.0.0.1:1" --width 960 --height 720 --title "Pen speed test"
 echo "==> packaging a standalone copy for file:// use on this machine"
 node tools/package/package.mjs --sb3 "$SB3" --out "$OUT" --cloud "$CLOUD_URL" --width 960 --height 720
 echo

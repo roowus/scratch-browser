@@ -3,6 +3,7 @@
 //   cd server && npm start                       # listens on ws://127.0.0.1:9080
 //   env: PORT, HOST, MAX_SESSIONS (default 4), START_URL (default https://example.com),
 //        PLAYER_FILE (the packaged player page to serve at /, default ../player/browser.html, built by scripts/run-local.sh),
+//        BENCH_FILE (the packaged pen speed test served at /bench, default ../player/bench.html, see docs/bench.md),
 //        SETTLE_MS (600; 0 = off) idle time before drawing changed pixels a second time to remove faint burn-in,
 //        ALLOW_PRIVATE=1 (dev only: lets the browser reach localhost / private networks)
 //
@@ -27,12 +28,13 @@ const allowPrivateNetworks = process.env.ALLOW_PRIVATE === '1';
 const verbose = process.env.VERBOSE === '1';
 const settleMs = Number(process.env.SETTLE_MS ?? 600); // 0 disables the idle "settle pass" that removes faint burn-in
 const playerFile = process.env.PLAYER_FILE ?? fileURLToPath(new URL('../../player/browser.html', import.meta.url));
+const benchFile = process.env.BENCH_FILE ?? fileURLToPath(new URL('../../player/bench.html', import.meta.url));
 
 let active = 0;
 const server = await startCloudServer({
   port,
   host,
-  httpHandler: createPlayerHandler(playerFile),
+  httpHandler: createPlayerHandler(playerFile, benchFile),
   onConnection: (conn) => {
     if (active >= maxSessions) {
       conn.close(4003, 'server full'); // 4003 = "overloaded": the Scratch/TurboWarp client does not retry
@@ -56,6 +58,7 @@ const server = await startCloudServer({
 
 console.log(`scratch-browser server listening on ${host}:${server.port}  (max ${maxSessions} sessions, start page ${startUrl})`);
 console.log(`  player page:  http://${host === '0.0.0.0' ? '<this-machine>' : host}:${server.port}/`);
+console.log(`  pen speed test (measures YOUR browser's GPU, no WebSocket needed):  http://${host === '0.0.0.0' ? '<this-machine>' : host}:${server.port}/bench`);
 if (host === '127.0.0.1' || host === 'localhost') {
   console.log('  only reachable from this machine. From another computer use an SSH tunnel:');
   console.log(`    ssh -L ${server.port}:127.0.0.1:${server.port} <this-machine>   then open http://127.0.0.1:${server.port}/`);

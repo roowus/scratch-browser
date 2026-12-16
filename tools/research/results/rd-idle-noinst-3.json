@@ -1,0 +1,55 @@
+{
+ "penViewport": {
+  "fbo": [
+   0,
+   0,
+   480,
+   360
+  ],
+  "def": [
+   0,
+   0,
+   480,
+   360
+  ]
+ },
+ "url": "https://turbowarp.org/1367127226?hqpen",
+ "window": "1000x800",
+ "secs": 15.024785000085831,
+ "rafFps": 0,
+ "rafFpsTail": 0,
+ "drawFboPerSec": 55.90762197230785,
+ "drawDefaultPerSec": 41.93071647923089,
+ "fboClearsPerSec": 13.976905493076963,
+ "defaultClearsPerSec": 13.976905493076963,
+ "drawVertsPerSec": 463753.7242602936,
+ "glJsMsPerSec": 14.68007602034001,
+ "callsPerSec": {
+  "bindBuffer": 126,
+  "bufferData": 42,
+  "bindFramebuffer": 112,
+  "bindTexture": 112,
+  "viewport": 168,
+  "clear": 28,
+  "useProgram": 56,
+  "enableVertexAttribArray": 210,
+  "vertexAttribPointer": 210,
+  "uniformMatrix4fv": 84,
+  "uniform1i": 56,
+  "activeTexture": 56,
+  "drawArrays": 98,
+  "uniform2fv": 28
+ },
+ "errors": [],
+ "framesPerSec": 14.110018878725315,
+ "frameMsMedian": 44.825000047683716,
+ "frameMsP90": 122.75,
+ "strokesPerFrameMedian": 0,
+ "strokesPerFrameMax": 0,
+ "strokesPerSec": 77250.35666023637,
+ "bufMBPerSec": 18.53673114113839,
+ "fboClearsInWindow": 211,
+ "strokesPerFboClearMedian": 5527,
+ "strokesPerFboClearMax": 5527,
+ "fboDrawsPerFboClear": 4
+}

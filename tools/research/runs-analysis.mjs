@@ -30,6 +30,28 @@ function runsOf(rgb, w, h) {
   }
   return { rows, n, colours: colours.size };
 }
+// Pen instances for a combined plan: dominant colour painted first with ONE stroke and its runs skipped; remaining runs merged
+// vertically; 1-wide x 1-high rects cost 1 instance (dot), every other rect 2 (dot + line; corner patching of tall rects not counted).
+function plan(rows) {
+  const cnt = new Map();
+  for (const row of rows) for (const [, w, c] of row) cnt.set(c, (cnt.get(c) || 0) + w);
+  const dom = [...cnt].sort((a, b) => b[1] - a[1])[0][0];
+  let prev = new Map(), rects = 0, inst = 1, skipped = 0, total = 0;
+  const heights = new Map();
+  const closed = [];
+  for (const row of rows) {
+    const cur = new Map();
+    for (const [x, w, c] of row) {
+      total++;
+      if (c === dom) { skipped++; continue; }
+      const k = `${x},${w},${c}`;
+      if (prev.has(k)) { const r = prev.get(k); r.h++; cur.set(k, r); } else { const r = { w, h: 1 }; cur.set(k, r); closed.push(r); rects++; }
+    }
+    prev = cur;
+  }
+  for (const r of closed) inst += r.w === 1 && r.h === 1 ? 1 : 2;
+  return { dom, skipped, total, rects, inst, domShare: cnt.get(dom) / (W * H) };
+}
 function widthStats(rows) {
   let n = 0, w1 = 0, w2 = 0;
   for (const row of rows) for (const r of row) { n++; if (r[1] === 1) w1++; if (r[1] === 2) w2++; }
@@ -62,7 +84,7 @@ function downsample2(rgb, w, h) {
 const quant = (rgb, bits) => { const o = Buffer.from(rgb); const m = 255 ^ ((1 << bits) - 1); for (let i = 0; i < o.length; i++) o[i] = (o[i] & m) | (o[i] >> (8 - bits)); return o; };
 const browser = await chromium.launch({ headless: true });
 const page = await browser.newPage({ viewport: { width: W, height: H } });
-console.log('url'.padEnd(60), 'colours'.padStart(8), 'runs'.padStart(8), 'rects'.padStart(8), 'rect/run'.padStart(9), 'half-runs'.padStart(10), 'half-rects'.padStart(11), 'inst now'.padStart(9), 'inst merged'.padStart(12), 'inst half+merged'.padStart(17), 'q4 runs'.padStart(8), 'q4 rects'.padStart(9), 'q3 rects'.padStart(9), '%w=1'.padStart(6), '%w=2'.padStart(6));
+console.log('url'.padEnd(60), 'colours'.padStart(8), 'runs'.padStart(8), 'rects'.padStart(8), 'rect/run'.padStart(9), 'half-runs'.padStart(10), 'half-rects'.padStart(11), 'inst now'.padStart(9), 'inst merged'.padStart(12), 'inst half+merged'.padStart(17), 'q4 runs'.padStart(8), 'q4 rects'.padStart(9), 'q3 rects'.padStart(9), '%w=1'.padStart(6), '%w=2'.padStart(6), 'bg%px'.padStart(6), 'bg runs'.padStart(8), 'plan rects'.padStart(11), 'plan inst'.padStart(10));
 for (const u of urls) {
   try {
     await page.goto(u, { waitUntil: 'load', timeout: 45000 });
@@ -75,8 +97,9 @@ for (const u of urls) {
     const b = runsOf(out, w2, h2);
     const hr = mergeRows(b.rows);
     const ws = widthStats(a.rows);
+    const pl = plan(a.rows);
     const q4 = runsOf(quant(data, 4), W, H); const q4r = mergeRows(q4.rows); const q3 = runsOf(quant(data, 3), W, H); const q3r = mergeRows(q3.rows);
-    console.log(u.slice(0, 59).padEnd(60), String(a.colours).padStart(8), String(a.n).padStart(8), String(rects).padStart(8), (rects / a.n).toFixed(2).padStart(9), String(b.n).padStart(10), String(hr).padStart(11), String(a.n * 2).padStart(9), String(rects * 2).padStart(12), String(hr * 2).padStart(17), String(q4.n).padStart(8), String(q4r).padStart(9), String(q3r).padStart(9), ws.w1.toFixed(0).padStart(6), ws.w2.toFixed(0).padStart(6));
+    console.log(u.slice(0, 59).padEnd(60), String(a.colours).padStart(8), String(a.n).padStart(8), String(rects).padStart(8), (rects / a.n).toFixed(2).padStart(9), String(b.n).padStart(10), String(hr).padStart(11), String(a.n * 2).padStart(9), String(rects * 2).padStart(12), String(hr * 2).padStart(17), String(q4.n).padStart(8), String(q4r).padStart(9), String(q3r).padStart(9), ws.w1.toFixed(0).padStart(6), ws.w2.toFixed(0).padStart(6), (100 * pl.domShare).toFixed(0).padStart(6), String(pl.skipped).padStart(8), String(pl.rects).padStart(11), String(pl.inst).padStart(10));
   } catch (e) { console.log(u, 'failed', e.message.split('\n')[0]); }
 }
 await browser.close();

@@ -27,7 +27,8 @@
       return performance.now() - t;
     },
     snapshot() {
-      return JSON.parse(JSON.stringify({ t: performance.now() - this.t0, calls: this.calls, drawFbo: this.drawFbo, drawDefault: this.drawDefault, drawVerts: this.drawVerts, clearsFbo: this.clearsFbo, clearsDefault: this.clearsDefault, instances: this.instances, fboVerts: this.fboVerts, maxInstancesPerDraw: this.maxInstancesPerDraw, bufBytes: this.bufBytes, nFrames: this.frames.length, glMs: this.glMs, rafN: this.rafTimes.length }));
+      this._vp = { fbo: this.fboViewport, def: this.defViewport };
+      return JSON.parse(JSON.stringify({ vp: this._vp, t: performance.now() - this.t0, calls: this.calls, drawFbo: this.drawFbo, drawDefault: this.drawDefault, drawVerts: this.drawVerts, clearsFbo: this.clearsFbo, clearsDefault: this.clearsDefault, instances: this.instances, fboVerts: this.fboVerts, maxInstancesPerDraw: this.maxInstancesPerDraw, bufBytes: this.bufBytes, nFrames: this.frames.length, glMs: this.glMs, rafN: this.rafTimes.length }));
     },
   });
   const NAMES = ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'clear', 'bufferData', 'bufferSubData', 'texImage2D', 'texSubImage2D', 'readPixels', 'useProgram', 'bindFramebuffer', 'bindTexture', 'bindBuffer', 'viewport', 'scissor', 'enable', 'disable', 'blendFunc', 'blendFuncSeparate', 'flush', 'finish', 'vertexAttribPointer', 'enableVertexAttribArray', 'activeTexture', 'framebufferTexture2D', 'copyTexSubImage2D', 'blitFramebuffer', 'createTexture', 'createFramebuffer', 'uniform1f', 'uniform1i', 'uniform2f', 'uniform3f', 'uniform4f', 'uniform1fv', 'uniform2fv', 'uniform3fv', 'uniform4fv', 'uniformMatrix2fv', 'uniformMatrix3fv', 'uniformMatrix4fv'];
@@ -41,6 +42,8 @@
         P.calls[name] = (P.calls[name] || 0) + 1;
         if (isDraw(name)) { if (!P.gl) P.gl = this; P.lastDrawT = performance.now(); P.dirty = true; }
         if (name === 'bindFramebuffer') this.__fbo = a[1];
+        else if (name === 'viewport' && this.__fbo) P.fboViewport = a.slice();
+        else if (name === 'viewport') P.defViewport = a.slice();
         else if (isDraw(name)) {
           if (this.__fbo) P.drawFbo++;
           else P.drawDefault++;
