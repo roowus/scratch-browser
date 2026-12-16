@@ -8,6 +8,7 @@
 //   server -> client  {"method":"set","name":"☁ x","value":".."}  (several per frame, "\n"-separated)
 
 import { EventEmitter } from 'node:events';
+import http from 'node:http';
 import { WebSocketServer } from 'ws';
 
 const CLOSE_GENERIC = 4000;
@@ -130,28 +131,38 @@ export class CloudConnection extends EventEmitter {
  * handshake); listen for `conn.on('ready', ...)` to start talking to it.
  * Resolves to { wss, port, close() }.
  */
-export function startCloudServer({ port = 9080, host = '127.0.0.1', onConnection } = {}) {
+export function startCloudServer({ port = 9080, host = '127.0.0.1', onConnection, httpHandler } = {}) {
   return new Promise((resolve, reject) => {
+    // One port for both: WebSocket upgrades go to the cloud protocol, plain HTTP requests go to `httpHandler`
+    // (used to serve the player page from the same origin, so the page can connect back to where it came from).
+    const httpServer = http.createServer(
+      httpHandler ?? ((req, res) => {
+        res.writeHead(426, { 'content-type': 'text/plain' });
+        res.end('This is a cloud-variable WebSocket server.\n');
+      }),
+    );
     const wss = new WebSocketServer({
-      port,
-      host,
+      server: httpServer,
       maxPayload: 1 << 20, // client->server messages are tiny (input events)
       perMessageDeflate: false, // can cause memory fragmentation on Linux (see cloud-server README)
     });
-    wss.once('error', reject);
-    wss.once('listening', () => {
-      wss.off('error', reject);
+    httpServer.once('error', reject);
+    httpServer.once('listening', () => {
+      httpServer.off('error', reject);
       wss.on('connection', (ws, request) => onConnection?.(new CloudConnection(ws, request)));
-      const actualPort = wss.address().port;
+      const actualPort = httpServer.address().port;
       resolve({
         wss,
+        httpServer,
         port: actualPort,
         close: () =>
           new Promise((res) => {
             for (const client of wss.clients) client.terminate();
-            wss.close(() => res());
+            wss.close(() => httpServer.close(() => res()));
+            httpServer.closeAllConnections?.();
           }),
       });
     });
+    httpServer.listen(port, host);
   });
 }
