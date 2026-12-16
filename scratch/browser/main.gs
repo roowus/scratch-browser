@@ -195,13 +195,24 @@ proc draw_chrome {
     }
 }
 
-proc show_fallback {
+# Two different problems used to share one screen, which made "it tells me to go to TurboWarp" impossible to diagnose.
+#   twok == 0 : not running in TurboWarp (e.g. on scratch.mit.edu) -> tell the user to open it there.
+#   twok == 1 : running in TurboWarp but no frame arrived -> the server is not reachable.
+proc show_fallback twok {
     fallback = 1;
     erase_all;
     fill -60, 0, STAGE_W + 120, STAGE_H, C_FALLBACK;
-    text_center 250, "Open this project in TurboWarp", 2;
-    text_center 310, "It needs TurboWarp cloud variables to talk to its server.", 1;
-    text_center 350, tw_link, 2;
+    if $twok == 0 {
+        text_center 250, "Open this project in TurboWarp", 2;
+        text_center 310, "It needs TurboWarp cloud variables to talk to its server.", 1;
+        text_center 350, tw_link, 2;
+    } else {
+        text_center 200, "Waiting for the browser server...", 2;
+        text_center 270, "1. Is the server running? (scripts/run-local.sh)", 1;
+        text_center 310, "2. If your browser asks to allow access to apps or devices", 1;
+        text_center 345, "on your computer / local network, choose Allow.", 1;
+        text_center 385, "3. Then reload this page. This screen retries by itself.", 1;
+    }
 }
 
 # Decode and draw the frame in f0 (docs/protocol.md "Frame payload"). Pure positional digit extraction.
@@ -296,7 +307,7 @@ onflag {
             }
             if tw_ok == 0 or timer() > FALLBACK_SECS {
                 if fallback == 0 {
-                    show_fallback;
+                    show_fallback tw_ok;
                 }
             }
         }
