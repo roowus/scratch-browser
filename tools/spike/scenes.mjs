@@ -51,6 +51,14 @@ export function makeScene(kind, W, H, rects, seed = 1) {
         out.push({ x: xs[i], y: ys[j], w: xs[i + 1] - xs[i], h: ys[j + 1] - ys[j], rgb: randomColour(rnd) });
       }
     }
+  } else if (kind === 'probe') {
+    // Calibration probe. seed 1 = A: nothing (white background). other seed = B: black runs on every 16th row
+    // (y%16==8) at x = 20 (w=20), 100 (w=1), 140 (w=2), 180 (w=3); `rects` is ignored.
+    if (seed !== 1) {
+      for (let y = 8; y < H; y += 16) {
+        for (const [x, w] of [[20, 20], [100, 1], [140, 2], [180, 3]]) out.push({ x, y, w, h: 1, rgb: 0 });
+      }
+    }
   } else {
     throw new Error(`unknown scene kind ${kind}`);
   }
@@ -79,12 +87,15 @@ export function rasterise(rects, W, H) {
 const pad = (n, width) => String(n).padStart(width, '0');
 
 /**
- * Spike payload (digits only): mode(1) W(4) H(4) ox(2) oy(2) k(4) [offsets in tenths of a scene px, +50 bias; k = pen units per scene px * 1000], then per rect x(4) y(4) w(4) h(4) rgb(8).
- * Must stay in sync with scratch/spike/main.gs.
+ * Spike payload (digits only), must stay in sync with scratch/spike/main.gs:
+ *   header: mode(1) W(4) H(4) ox(4) oy(4) k(7) extL(4) extR(4) sz(4) passes(1)   = 37 digits
+ *           ox, oy, extL, extR, sz in thousandths of a scene px with +5000 bias; k = pen units per scene px * 1000000
+ *   record: x(4) y(4) w(4) h(4) rgb(8)                                    = 24 digits each
  */
-export function encodePayload(mode, W, H, rects, ox = 0, oy = 0, k = 1) {
-  const tenths = (v) => pad(Math.round(v * 10) + 50, 2);
-  const parts = [String(mode), pad(W, 4), pad(H, 4), tenths(ox), tenths(oy), pad(Math.round(k * 1000), 4)];
+export function encodePayload(W, H, rects, { mode = 1, ox = 0, oy = 0, k = 1, extL = 0, extR = 0, sz = 0, passes = 1 } = {}) {
+  const thousandths = (v) => pad(Math.round(v * 1000) + 5000, 4);
+  const parts = [String(mode), pad(W, 4), pad(H, 4), thousandths(ox), thousandths(oy), pad(Math.round(k * 1000000), 7),
+    thousandths(extL), thousandths(extR), thousandths(sz), String(passes)];
   for (const { x, y, w, h, rgb } of rects) parts.push(pad(x, 4) + pad(y, 4) + pad(w, 4) + pad(h, 4) + pad(rgb, 8));
   return parts.join('');
 }

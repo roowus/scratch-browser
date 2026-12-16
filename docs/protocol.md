@@ -12,12 +12,19 @@ value we send is a **string**. The server has one private session per connection
 |---|---|---|
 | `☁ f0` | server -> project | frame payload (digits only, see "Frame payload") |
 | `☁ seq` | server -> project | frame number, integer >= 1, increments by 1 per frame |
-| `☁ in` | project -> server | upstream event list (see "Upstream events") |
+| `☁ ev` | project -> server | upstream event list (see "Upstream events") |
 | `☁ st` | server -> project | status text for the UI (page title / URL / "loading...") |
 
 `☁ f0` and `☁ seq` are always sent in the SAME WebSocket frame, `☁ seq` last (`CloudConnection.send` does this).
 The client applies all updates of one WebSocket frame in a single task, so the project never sees a new `seq` with old `f0`.
 The project polls `seq` in a `forever` loop and draws when it changes.
+
+**One frame in flight.** The project only ever sees the LATEST `f0` when it polls, so if the server writes frame N+1 before
+the project has drawn frame N, frame N's pixels are lost (the pen layer then permanently misses them). Therefore the server
+sends frame N+1 only after the project acked frame N (`a,N`). When a diff is bigger than `MAX_PAYLOAD_DIGITS` it is
+split into consecutive frames, each sent only after the previous one was acked. If the project ever sees `seq` jump by
+more than 1 it sends an `x` (resync) event and the server answers with a FULL frame (`flags` bit0).
+The upstream throttle (~50 ms per write) therefore caps the rate at roughly 15 frames per second.
 
 NOTE goboscript deletes variables that are never READ, which silently drops write-only cloud variables.
 Every cloud variable must be read somewhere in the project (a dummy read is fine). See `scratch/spike/main.gs`.
@@ -54,17 +61,35 @@ The loop ends when the read position passes `length f0`.
 
 ## Coordinates and scale (project side)
 
-The project maps scene pixels to pen units: `pen_x = (x - W/2 + ox) * k`, `pen_y = (H/2 - y - h/2 + oy) * k`,
-pen size = `h * k`, where `k` = stage units per scene pixel (`stage width / W`) and `ox`,`oy` are calibration offsets
-(see `docs/design-notes.md`, found by `tools/spike`). Calibration values live as variables at the top of the project.
+The project maps scene pixels to pen units with the calibration from `docs/calibration.md`. For a run (`h = 1`) at scene
+position `x`,`y`, width `w`, with `k` = stage units per scene pixel (`stage width / W`):
 
-## Upstream events (`☁ in`)
+```
+pen_y  = (page_top - (y + 0.5)) * k                # centre of the pixel row; page_top = STAGE_H/2 - BAR (see below)
+left   = (x + 0.5) * k - STAGE_W/2                 # centre of the first pixel
+right  = (x + w - 0.5 + 0.02) * k - STAGE_W/2      # centre of the last pixel + 0.02 scene px
+pen size = (h - 0.016) * k                         # trimmed: never exactly 1 or 3 stage units (Scratch shifts those by 0.5)
+```
+
+No ox/oy offsets are needed. The project MUST have sprite fencing disabled (`no_sprite_fencing = true`), otherwise column 0 and the top row
+are not drawn. One draw pass gives mean error 0.69/255 (max 3). `h > 1` groups are not calibrated (round pen ends leave the corners
+uncovered), so servers must keep emitting `h = 1` until that is solved. Choose scene sizes so that `k` is a multiple of 0.25
+(`k = 2/3` and `4/3` are measurably worse for reasons not understood). High-quality pen must be on, otherwise only `k = 1` is accurate.
+Calibration values live as variables at the top of the project (`proc tunables` in `scratch/browser/main.gs`).
+
+The project has a fixed-height **chrome bar** (`BAR` = 48 stage units) at the top of the stage for the URL field and buttons.
+The server's scene (`W` x `H`) is the page area BELOW the bar, so the vertical mapping is
+`page_top = STAGE_H/2 - BAR` above. At the default stage 960x720 and k=1 the scene is 960 x 672;
+in small-screen mode (k=2) it is 480 x 336. Click coordinates sent upstream are scene pixels relative to the page area
+(a click on the bar is handled by the project itself and never sent).
+
+## Upstream events (`☁ ev`)
 
 TurboWarp throttles outgoing cloud sends to roughly one per 50 ms and **drops intermediate values**. So the project never
 sends "one event per write". It keeps a rolling list of its most recent events and writes the whole list every time:
 
 ```
-in    := ""  |  event ( "¦" event )*              (U+00A6 "broken bar" is the event separator)
+ev    := ""  |  event ( "¦" event )*              (U+00A6 "broken bar" is the event separator)
 event := id "," type ( "," arg )*
 ```
 
@@ -72,12 +97,13 @@ event := id "," type ( "," arg )*
   events with `id <=` that. The project keeps the last 8 events (oldest dropped); a write is a snapshot of that list.
 - The last argument of an event may contain any characters except `¦` (URLs, typed text). Splitting: first split on `¦`,
   then split each event on the first (type-count) commas only, so the final argument keeps its commas.
-- Coordinates are scene pixels (project converts from stage units: `x = mouse_x / k + W/2`, `y = H/2 - mouse_y / k`).
+- Coordinates are scene pixels of the page area (project converts from stage units: `x = floor((mouse_x + STAGE_W/2) / k)`, `y = floor(((STAGE_H/2 - BAR) - mouse_y) / k)`). TurboWarp reports no click at stage x = 0 exactly; ignore that edge.
+- Keys forwarded as `k`: a-z, 0-9, space, enter, backspace, escape, left/right arrow, home, end, delete. Up/down arrow and page up/down are turned into `s` (scroll) events by the project.
 
 | type | args | meaning |
 |---|---|---|
-| `h` | `ver`,`W`,`H` | hello / (re)configure. First event after start. Server (re)creates the page viewport `W x H` and sends a full frame (`flags` bit0). `ver` = 1 |
-| `a` | `seq` | cumulative ack: all frames up to `seq` are drawn. The server keeps at most 2 unacked frames in flight |
+| `h` | `ver`,`W`,`H` | hello / (re)configure. First event after start. The project re-sends `h` every ~3 s until it has received a frame, and event ids restart at 1 when the green flag is clicked again, so the server must treat `h` as IDEMPOTENT: a repeated identical `h` while a frame is outstanding is ignored, and a new `h` after frames were already acked resets the event de-duplicator (`EventDeduper.reset()`), (re)sizes the viewport `W x H` and sends a full frame (`flags` bit0). `ver` = 1 |
+| `a` | `seq` | cumulative ack: frame `seq` is drawn. The server keeps at most ONE unacked frame in flight (see "One frame in flight") |
 | `n` | `url` | navigate to `url` (server normalises: adds `https://` if no scheme, or does a search for non-URL text) |
 | `c` | `x`,`y` | click at scene pixel (x,y) |
 | `s` | `x`,`y`,`dy` | scroll wheel at (x,y), `dy` pixels (positive = down) |
@@ -86,7 +112,7 @@ event := id "," type ( "," arg )*
 | `b` | | back |
 | `f` | | forward |
 | `r` | | reload |
-| `x` | `W`,`H` | resize the viewport (quality / full-screen change); server sends a full frame |
+| `x` | `W`,`H` | resize the viewport (quality / full-screen change) OR resync after the project noticed a `seq` jump (it sends its current W,H); server sends a full frame |
 
 Unknown event types are ignored (and logged). Malformed events must never crash the session.
 

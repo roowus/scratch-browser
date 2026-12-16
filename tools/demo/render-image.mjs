@@ -48,7 +48,11 @@ fs.mkdirSync(path.dirname(opt.out), { recursive: true });
 
 // ---------- 1. source pixels ----------
 let browser = await chromium.launch({
-  args: ['--disable-features=LocalNetworkAccessChecks,LocalNetworkAccessChecksWebSockets,PrivateNetworkAccessPermissionPrompt'],
+  args: [
+    '--disable-features=LocalNetworkAccessChecks,LocalNetworkAccessChecksWebSockets,PrivateNetworkAccessPermissionPrompt',
+    // e.g. CHROMIUM_ARGS="--use-angle=gl-egl --ignore-gpu-blocklist" to try hardware rendering in headless mode
+    ...(process.env.CHROMIUM_ARGS ? process.env.CHROMIUM_ARGS.split(' ') : []),
+  ],
 });
 let sourcePng;
 if (opt.url) {
@@ -165,6 +169,11 @@ for (let i = 0; i < 3; i++) {
   await page.setViewportSize({ width: vp.width + (W - Math.round(box.width)), height: vp.height + (H - Math.round(box.height)) });
   await sleep(500);
 }
+console.log('WebGL renderer:', await page.evaluate(() => {
+  const gl = document.createElement('canvas').getContext('webgl');
+  const e = gl && gl.getExtension('WEBGL_debug_renderer_info');
+  return e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : 'unknown';
+}));
 const t0 = Date.now();
 await page.locator('[class*=green-flag_green-flag_]').first().click();
 const outcome = await Promise.race([finished.then(() => 'done'), sleep(Number(opt.timeout) * 1000).then(() => 'timeout')]);

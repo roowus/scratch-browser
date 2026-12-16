@@ -3,18 +3,27 @@ costumes "blank.svg";
 var last = 0;
 
 # Payload layout (all digits):
-#   header : mode(1) W(4) H(4) ox(2) oy(2) k(4)      -> 17 digits; W,H = scene size in scene pixels,
-#            ox/oy = pen offset in tenths of a scene pixel (+50 bias), k = pen units per scene pixel * 1000
-#   record : x(4) y(4) w(4) h(4) rgb(8)              -> 24 digits, x/y are top-left in screen pixels
-# mode 0 = decode only (no pen calls), 1 = pen line, tips on the rect edges, 2 = pen line overshooting by half the height
+#   header : mode(1) W(4) H(4) ox(4) oy(4) k(7) extL(4) extR(4) sz(4) passes(1)   -> 37 digits
+#            W,H = scene size in scene pixels; ox, oy, extL, extR, sz = thousandths of a scene pixel (+5000 bias);
+#            k = pen units per scene pixel * 1000000 (3 decimals are NOT enough: k=2/3 rounded to 0.667 drifts by 0.24 px at the far edge); sz = pen size trim added to the rect height (scene px); passes = how many times each rect is drawn
+#   record : x(4) y(4) w(4) h(4) rgb(8)              -> 24 digits, x/y are top-left in scene pixels
+# mode 0 = decode only (no pen calls)
+# mode 1 = pen line whose round-cap tips sit on the rect edges, then the left end is moved OUTWARD by extL and the right
+#          end by extR (scene px, negative = inward)
+# mode 3 = like mode 1, but the pen size is only set when the height changed since the previous rect (cheaper)
+# mode 2 = pen line overshooting by half the height (old, ignores ext)
 proc render {
     local mode = f0[1];
     local sw = f0[2] & f0[3] & f0[4] & f0[5];
     local sh = f0[6] & f0[7] & f0[8] & f0[9];
-    local ox = ((f0[10] & f0[11]) - 50) / 10;
-    local oy = ((f0[12] & f0[13]) - 50) / 10;
-    local k = (f0[14] & f0[15] & f0[16] & f0[17]) / 1000;
-    local i = 18;
+    local ox = ((f0[10] & f0[11] & f0[12] & f0[13]) - 5000) / 1000;
+    local oy = ((f0[14] & f0[15] & f0[16] & f0[17]) - 5000) / 1000;
+    local k = (f0[18] & f0[19] & f0[20] & f0[21] & f0[22] & f0[23] & f0[24]) / 1000000;
+    local extl = ((f0[25] & f0[26] & f0[27] & f0[28]) - 5000) / 1000;
+    local extr = ((f0[29] & f0[30] & f0[31] & f0[32]) - 5000) / 1000;
+    local sz = ((f0[33] & f0[34] & f0[35] & f0[36]) - 5000) / 1000;
+    local passes = f0[37];
+    local i = 38;
     local n = length f0;
     local x = 0;
     local y = 0;
@@ -25,6 +34,7 @@ proc render {
     local cy = 0;
     local x0 = 0;
     local x1 = 0;
+    local lasth = -1;
     until i > n {
         x = f0[i] & f0[i + 1] & f0[i + 2] & f0[i + 3];
         y = f0[i + 4] & f0[i + 5] & f0[i + 6] & f0[i + 7];
@@ -35,18 +45,23 @@ proc render {
         if mode > 0 {
             r = h / 2;
             cy = (sh / 2 - y - r + oy) * k;
-            x0 = (x - sw / 2 + r + ox) * k;
-            x1 = (x - sw / 2 + w - r + ox) * k;
+            x0 = (x - sw / 2 + r - extl + ox) * k;
+            x1 = (x - sw / 2 + w - r + extr + ox) * k;
             if mode == 2 {
                 x0 = (x - sw / 2 + ox) * k;
                 x1 = (x - sw / 2 + w + ox) * k;
             }
             set_pen_color c;
-            set_pen_size h * k;
-            goto x0, cy;
-            pen_down;
-            goto x1, cy;
-            pen_up;
+            if mode < 3 or h != lasth {
+                set_pen_size (h + sz) * k;
+                lasth = h;
+            }
+            repeat passes {
+                goto x0, cy;
+                pen_down;
+                goto x1, cy;
+                pen_up;
+            }
         }
     }
 }

@@ -41,3 +41,18 @@ Things we decided to defer. Not part of the MVP, but we should not forget them.
   2x display with HQ -> about 0; x offset barely matters. Hypothesis: depends on pen diameter parity in stage units.
   OPEN: calibrate per (scale, pen size), or find the rule, before the real renderer.
 - Turbo mode: no measurable effect.
+
+## Speed ideas queue (ordered by expected payoff; measure each)
+Measured: decoding 8k rects takes ~nothing; draw cost is the pen line itself (~25-40 us/rect in software GL).
+So the lever is FEWER STROKES, not faster parsing.
+1. Server: skip the dominant background colour on full paints (clear to it, then send only other pixels).
+   Needs a way to clear to an arbitrary colour (e.g. a few backdrops + `switch backdrop` + `erase all`).
+2. Colour-grouped payload (done in codec) -> project sets pen colour/size once per group.
+3. Merge vertically identical runs into taller rects (h > 1) and draw big flat ones with a thick stroke;
+   round caps leave corner gaps, so this needs patching rules. Investigate.
+4. One pass instead of two once calibration finds a setting without end-pixel ghosting.
+5. Micro-benchmark stroke primitives (goto x2 + pen down/up vs relative moves; set size only when changed).
+6. Server: coalesce stale frames (never queue behind a slow client); coarse-first progressive refinement.
+7. Scrolling: only the newly revealed strip is cheap; shifting existing pixels is not something the pen can do. Needs design.
+8. Optional lossy colour merging (quality setting).
+Already done: unchanged pixels are never sent (server/src/diff.js).

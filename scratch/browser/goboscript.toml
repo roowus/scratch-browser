@@ -1,0 +1,9 @@
+# Stage is 960x720 so a 1:1 scene (k = 1) needs no scaling. High quality pen is required to get real pixels
+# when the player displays the stage larger than its logical size.
+frame_rate = 60
+no_miscellaneous_limits = true
+no_sprite_fencing = true
+frame_interpolation = false
+high_quality_pen = true
+stage_width = 960
+stage_height = 720

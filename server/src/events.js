@@ -1,4 +1,4 @@
-// Parsing of the project -> server event list (`☁ in`). See docs/protocol.md, "Upstream events".
+// Parsing of the project -> server event list (`☁ ev`). See docs/protocol.md, "Upstream events".
 //
 //   in    := ""  |  event ( "¦" event )*
 //   event := id "," type ( "," arg )*
@@ -105,7 +105,7 @@ export function parseEvent(text) {
 }
 
 /**
- * Parse the whole `☁ in` value. Never throws. Events are returned in the order they appear
+ * Parse the whole `☁ ev` value. Never throws. Events are returned in the order they appear
  * (the project writes oldest first); invalid or unknown ones are skipped.
  * @returns {{events: {id:number,type:string,args:(number|string)[]}[]}}
  */
@@ -161,7 +161,7 @@ export class EventDeduper {
     return fresh;
   }
 
-  /** Convenience: parse a raw `☁ in` value and filter it. */
+  /** Convenience: parse a raw `☁ ev` value and filter it. */
   push(value) {
     return this.filter(parseUpstream(value));
   }
