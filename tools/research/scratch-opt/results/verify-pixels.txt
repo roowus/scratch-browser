@@ -1,0 +1,4 @@
+/tmp/research-scratch-opt/prod-base.sb3 frames 1 errors 0
+/tmp/research-scratch-opt/prod-fast.sb3 frames 1 errors 0
+{ mae: 0, badPct: 0 }
+differing bytes 0 of 2073600

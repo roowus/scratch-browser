@@ -251,26 +251,37 @@ proc draw_frame {
         local w = 0;
         local cy = 0;
         local ytop = STAGE_H / 2 - BAR;
+        local kk = cur_k;
+        local gy0 = 0;
+        local gx0 = 0;
+        local gx1 = 0;
         until i > n {
+            # Digits are read with ARITHMETIC (f0[i] * 1000 + f0[i + 1] * 100 ...), not by joining characters into a string and
+            # parsing it: 2.5 to 3.5x cheaper per rect in the compiled VM, identical result (docs/scratch-optimization.md).
+            # The colour stays a joined string because set_pen_color takes it as is.
             c = f0[i] & f0[i + 1] & f0[i + 2] & f0[i + 3] & f0[i + 4] & f0[i + 5] & f0[i + 6] & f0[i + 7];
-            gh = (f0[i + 8] & f0[i + 9] & f0[i + 10] & f0[i + 11]) + 0;
-            cnt = (f0[i + 12] & f0[i + 13] & f0[i + 14] & f0[i + 15] & f0[i + 16]) + 0;
+            gh = f0[i + 8] * 1000 + f0[i + 9] * 100 + f0[i + 10] * 10 + f0[i + 11];
+            cnt = f0[i + 12] * 10000 + f0[i + 13] * 1000 + f0[i + 14] * 100 + f0[i + 15] * 10 + f0[i + 16];
             i += 17;
             r = gh / 2;
+            # per-group constants hoisted out of the per-run loop
+            gy0 = ytop - (r - OY) * kk;
+            gx0 = (r + OX) * kk - STAGE_W / 2;
+            gx1 = (OX - r + EXTR) * kk - STAGE_W / 2;
             set_pen_color c;
-            set_pen_size (gh + SZ) * cur_k;
+            set_pen_size (gh + SZ) * kk;
             repeat cnt {
-                x = f0[i] & f0[i + 1] & f0[i + 2] & f0[i + 3];
-                y = f0[i + 4] & f0[i + 5] & f0[i + 6] & f0[i + 7];
-                w = f0[i + 8] & f0[i + 9] & f0[i + 10] & f0[i + 11];
+                x = f0[i + 0] * 1000 + f0[i + 1] * 100 + f0[i + 2] * 10 + f0[i + 3];
+                y = f0[i + 4] * 1000 + f0[i + 5] * 100 + f0[i + 6] * 10 + f0[i + 7];
+                w = f0[i + 8] * 1000 + f0[i + 9] * 100 + f0[i + 10] * 10 + f0[i + 11];
                 i += 12;
-                cy = ytop - (y + r - OY) * cur_k;
-                goto (x + r + OX) * cur_k - STAGE_W / 2, cy;
+                cy = gy0 - y * kk;
+                goto x * kk + gx0, cy;
                 pen_down;
                 # A run exactly as wide as it is tall (84-89% of runs on text pages are 1 px wide) is just the dot drawn by
                 # pen_down: skip the second pen instance. Same pixels, ~40% fewer strokes (docs/research-3d-game.md).
                 if w != gh {
-                    goto (x + w - r + OX + EXTR) * cur_k - STAGE_W / 2, cy;
+                    goto (x + w) * kk + gx1, cy;
                 }
                 pen_up;
             }
