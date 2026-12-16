@@ -1,0 +1,374 @@
+{
+ "N": 20000,
+ "FR": 6,
+ "rows": [
+  {
+   "variant": 0,
+   "steadyMsPerFrame": 46,
+   "usPerIterSteady": 2.3,
+   "itersPerSecSteady": 437374,
+   "totalMs": null,
+   "usPerIterTotal": null,
+   "itersPerSecTotal": null,
+   "frameMs": [
+    1,
+    8,
+    16,
+    43,
+    72,
+    87
+   ],
+   "medianMs": 43,
+   "usPerIter": 2.13,
+   "itersPerSec": 469539,
+   "pen_instances_per_frame": 0
+  },
+  {
+   "variant": 1,
+   "steadyMsPerFrame": 429,
+   "usPerIterSteady": 21.5,
+   "itersPerSecSteady": 46614,
+   "totalMs": null,
+   "usPerIterTotal": null,
+   "itersPerSecTotal": null,
+   "frameMs": [
+    18,
+    41,
+    694,
+    963,
+    994,
+    6021
+   ],
+   "medianMs": 963,
+   "usPerIter": 48.14,
+   "itersPerSec": 20773,
+   "pen_instances_per_frame": 40000
+  },
+  {
+   "variant": 2,
+   "steadyMsPerFrame": 139,
+   "usPerIterSteady": 6.9,
+   "itersPerSecSteady": 144397,
+   "totalMs": null,
+   "usPerIterTotal": null,
+   "itersPerSecTotal": null,
+   "frameMs": [
+    10,
+    54,
+    108,
+    371,
+    382,
+    6042
+   ],
+   "medianMs": 371,
+   "usPerIter": 18.57,
+   "itersPerSec": 53858,
+   "pen_instances_per_frame": 20000
+  },
+  {
+   "variant": 3,
+   "steadyMsPerFrame": 200,
+   "usPerIterSteady": 10,
+   "itersPerSecSteady": 100214,
+   "totalMs": null,
+   "usPerIterTotal": null,
+   "itersPerSecTotal": null,
+   "frameMs": [
+    20,
+    26,
+    112,
+    155,
+    512,
+    6019
+   ],
+   "medianMs": 155,
+   "usPerIter": 7.74,
+   "itersPerSec": 129211,
+   "pen_instances_per_frame": 20001
+  },
+  {
+   "variant": 4,
+   "steadyMsPerFrame": 90,
+   "usPerIterSteady": 4.5,
+   "itersPerSecSteady": 221951,
+   "totalMs": null,
+   "usPerIterTotal": null,
+   "itersPerSecTotal": null,
+   "frameMs": [
+    20,
+    22,
+    26,
+    293,
+    2042,
+    6215
+   ],
+   "medianMs": 293,
+   "usPerIter": 14.64,
+   "itersPerSec": 68310,
+   "pen_instances_per_frame": 20000
+  },
+  {
+   "variant": 5,
+   "steadyMsPerFrame": 172,
+   "usPerIterSteady": 8.6,
+   "itersPerSecSteady": 116099,
+   "totalMs": null,
+   "usPerIterTotal": null,
+   "itersPerSecTotal": null,
+   "frameMs": [
+    36,
+    36,
+    178,
+    224,
+    394,
+    6574
+   ],
+   "medianMs": 224,
+   "usPerIter": 11.19,
+   "itersPerSec": 89405,
+   "pen_instances_per_frame": 20000
+  },
+  {
+   "variant": 6,
+   "steadyMsPerFrame": 2628,
+   "usPerIterSteady": 131.4,
+   "itersPerSecSteady": 7611,
+   "totalMs": 22243,
+   "usPerIterTotal": 185.36,
+   "itersPerSecTotal": 5395,
+   "frameMs": [
+    2303,
+    2701,
+    2703,
+    2804,
+    3488,
+    6013
+   ],
+   "medianMs": 2804,
+   "usPerIter": 140.2,
+   "itersPerSec": 7133,
+   "pen_instances_per_frame": 20000
+  }
+ ],
+ "drains": [
+  {
+   "startT": 2933.4500000476837,
+   "syncMs": 13,
+   "endT": 2947.2200000286102
+  },
+  {
+   "startT": 4828.799999952316,
+   "syncMs": 3,
+   "endT": 4831.8550000190735
+  },
+  {
+   "startT": 13696.855000019073,
+   "syncMs": 10,
+   "endT": 13706.884999990463
+  },
+  {
+   "startT": 20524.72500014305,
+   "syncMs": 2,
+   "endT": 20526.515000104904
+  },
+  {
+   "startT": 27420.710000038147,
+   "syncMs": 1,
+   "endT": 27422
+  },
+  {
+   "startT": 36296.735000133514,
+   "syncMs": 2,
+   "endT": 36298.60500001907
+  },
+  {
+   "startT": 43427.74000000954,
+   "syncMs": 4,
+   "endT": 43431.34500002861
+  },
+  {
+   "startT": 59680.65499997139,
+   "syncMs": 15,
+   "endT": 59695.24500012398
+  },
+  {
+   "startT": 65377.02500009537,
+   "syncMs": 38,
+   "endT": 65415.00500011444
+  }
+ ],
+ "clears": [
+  [
+   4346,
+   0
+  ],
+  [
+   4346,
+   0
+  ],
+  [
+   4434,
+   0
+  ],
+  [
+   4449,
+   0
+  ],
+  [
+   4521,
+   0
+  ],
+  [
+   4529,
+   0
+  ],
+  [
+   4572,
+   0
+  ],
+  [
+   10593,
+   0
+  ],
+  [
+   11286,
+   0
+  ],
+  [
+   11328,
+   0
+  ],
+  [
+   12291,
+   0
+  ],
+  [
+   12309,
+   0
+  ],
+  [
+   13303,
+   0
+  ],
+  [
+   19344,
+   0
+  ],
+  [
+   19453,
+   0
+  ],
+  [
+   19462,
+   0
+  ],
+  [
+   19844,
+   0
+  ],
+  [
+   19899,
+   0
+  ],
+  [
+   20270,
+   0
+  ],
+  [
+   26288,
+   0
+  ],
+  [
+   26400,
+   0
+  ],
+  [
+   26555,
+   0
+  ],
+  [
+   26575,
+   0
+  ],
+  [
+   27087,
+   0
+  ],
+  [
+   27113,
+   0
+  ],
+  [
+   33328,
+   0
+  ],
+  [
+   33621,
+   0
+  ],
+  [
+   33647,
+   0
+  ],
+  [
+   33669,
+   0
+  ],
+  [
+   33689,
+   0
+  ],
+  [
+   35731,
+   0
+  ],
+  [
+   42305,
+   0
+  ],
+  [
+   42340,
+   0
+  ],
+  [
+   42734,
+   0
+  ],
+  [
+   42958,
+   0
+  ],
+  [
+   42994,
+   0
+  ],
+  [
+   43172,
+   0
+  ],
+  [
+   49184,
+   0
+  ],
+  [
+   51988,
+   0
+  ],
+  [
+   54692,
+   0
+  ],
+  [
+   57393,
+   0
+  ],
+  [
+   59695,
+   0
+  ],
+  [
+   63183,
+   0
+  ]
+ ]
+}

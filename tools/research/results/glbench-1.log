@@ -1,0 +1,7 @@
+ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver) quads per run: 60000
+instanced, 16380/draw, 3px quads                           total ms 3287 / 3496 / 5159  issue ms 116 / 22 / 58  => us per quad (median) 58.27
+instanced, 16380/draw, 24px quads                          total ms 6919 / 6846 / 4775  issue ms 25 / 26 / 12  => us per quad (median) 114.10
+non-instanced triangles, 16380 quads/draw, 3px             total ms 371 / 559 / 233  issue ms 77 / 330 / 103  => us per quad (median) 6.18
+non-instanced triangles, 16380 quads/draw, 24px            total ms 1408 / 1283 / 1243  issue ms 234 / 212 / 82  => us per quad (median) 21.38
+instanced, 100 instances/draw (many small draws), 3px      total ms 3879 / 2756 / 3252  issue ms 114 / 87 / 18  => us per quad (median) 54.20
+non-instanced triangles, 100 quads/draw, 3px               total ms 572 / 642 / 377  issue ms 438 / 108 / 251  => us per quad (median) 9.53

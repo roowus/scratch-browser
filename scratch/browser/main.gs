@@ -256,7 +256,11 @@ proc draw_frame {
                 cy = ytop - (y + r - OY) * cur_k;
                 goto (x + r + OX) * cur_k - STAGE_W / 2, cy;
                 pen_down;
-                goto (x + w - r + OX + EXTR) * cur_k - STAGE_W / 2, cy;
+                # A run exactly as wide as it is tall (84-89% of runs on text pages are 1 px wide) is just the dot drawn by
+                # pen_down: skip the second pen instance. Same pixels, ~40% fewer strokes (docs/research-3d-game.md).
+                if w != gh {
+                    goto (x + w - r + OX + EXTR) * cur_k - STAGE_W / 2, cy;
+                }
                 pen_up;
             }
         }
