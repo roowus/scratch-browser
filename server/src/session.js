@@ -371,6 +371,13 @@ export function mapKey(name) {
 
 // Counts DOM mutations cheaply so the poller can tell "probably changed" without taking a screenshot.
 const MUTATION_COUNTER_SCRIPT = `(() => {
+  // Hide the blinking text caret: Playwright's page.screenshot({caret:'hide'}) did this per shot, the faster raw CDP capture does not,
+  // and a blinking caret would count as a page change twice a second. An adopted stylesheet is not blocked by a page's CSP.
+  try {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('*{caret-color:transparent!important}');
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  } catch {}
   try {
     window.__sbm = 0;
     new MutationObserver(() => { window.__sbm++; })
@@ -390,7 +397,7 @@ const MUTATION_COUNTER_SCRIPT = `(() => {
  *  idleTimeoutMs      close after this long without any method call (0 = never, default 10 min)
  *  maxLifetimeMs      close after this long in total (0 = never, default 1 h)
  *  maxHeapBytes       close if the page JS heap exceeds this (0 = never, default 768 MiB)
- *  pollMs             poll interval for page changes (0 = off, default 250)
+ *  pollMs             poll interval for page changes (0 = off, default 50; was 250, which capped small updates at ~4 per second)
  *  pollAlways         emit 'dirty' on every poll even if no DOM mutation was seen (canvas/video/animations)
  *  debounceMs         coalesce 'dirty' events (default 40)
  *  userAgent          override the user agent string
@@ -434,7 +441,7 @@ export class BrowserSession extends EventEmitter {
       idleTimeoutMs: 10 * 60_000,
       maxLifetimeMs: 60 * 60_000,
       maxHeapBytes: 768 * 1024 * 1024,
-      pollMs: 250,
+      pollMs: 50,
       pollAlways: false,
       debounceMs: 40,
       userAgent: null,
@@ -834,7 +841,20 @@ export class BrowserSession extends EventEmitter {
   /** Viewport-sized RGB screenshot (3 bytes per pixel, row-major, no alpha). */
   async screenshot() {
     const page = this.#ready();
-    const png = await page.screenshot({ type: 'png', timeout: 5000, animations: 'allow', caret: 'hide' });
+    let png;
+    try {
+      // CDP PNG with optimizeForSpeed: pixel-identical to page.screenshot but 1.2x to 2.1x faster (docs/perf.md section 2)
+      this.#cdp ??= await this.#context.newCDPSession(page);
+      const shot = await this.#cdp.send('Page.captureScreenshot', {
+        format: 'png',
+        optimizeForSpeed: true,
+        fromSurface: true,
+        captureBeyondViewport: false,
+      });
+      png = Buffer.from(shot.data, 'base64');
+    } catch {
+      png = await page.screenshot({ type: 'png', timeout: 5000, animations: 'allow', caret: 'hide' });
+    }
     const { data, info } = await sharp(png).removeAlpha().raw().toBuffer({ resolveWithObject: true });
     if (info.channels !== 3) throw new Error(`unexpected channel count ${info.channels}`);
     return { W: info.width, H: info.height, rgb: new Uint8Array(data.buffer, data.byteOffset, data.length) };

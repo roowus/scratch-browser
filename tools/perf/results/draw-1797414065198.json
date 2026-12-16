@@ -1,0 +1,239 @@
+{
+ "args": {
+  "rows": "200",
+  "frames": "6",
+  "rounds": "3",
+  "variants": "all",
+  "page": "/long.html",
+  "out": "/home/rewis/orca/workspaces/scratch-browser/manta/tools/perf/results"
+ },
+ "load": [
+  10.03,
+  10.35,
+  12.51
+ ],
+ "rounds": [
+  {
+   "base": {
+    "name": "base",
+    "rects": 28803,
+    "interp": 150.610107421875,
+    "drain": 3666.2200000286102,
+    "mae": 0.2931579861111111,
+    "exactPct": 76.29791666666667,
+    "sameAsBase": true
+   },
+   "change x by": {
+    "name": "change x by",
+    "rects": 28803,
+    "interp": 38.510009765625,
+    "drain": 3011.119999885559,
+    "mae": 0.2931579861111111,
+    "exactPct": 76.29791666666667,
+    "sameAsBase": true
+   },
+   "set x": {
+    "name": "set x",
+    "rects": 28803,
+    "interp": 69.139892578125,
+    "drain": 1738.8450000286102,
+    "mae": 0.2931579861111111,
+    "exactPct": 76.29791666666667,
+    "sameAsBase": true
+   },
+   "hoisted constants": {
+    "name": "hoisted constants",
+    "rects": 28803,
+    "interp": 132.905029296875,
+    "drain": 2885.0350000858307,
+    "mae": 0.2931579861111111,
+    "exactPct": 76.29791666666667,
+    "sameAsBase": true
+   },
+   "hoisted + set x": {
+    "name": "hoisted + set x",
+    "rects": 28803,
+    "interp": 70.800048828125,
+    "drain": 1686.1699998378754,
+    "mae": 0.2931579861111111,
+    "exactPct": 76.29791666666667,
+    "sameAsBase": true
+   },
+   "numeric parse": {
+    "name": "numeric parse",
+    "rects": 28803,
+    "interp": 57.9599609375,
+    "drain": 2770.9700000286102,
+    "mae": 0.2931579861111111,
+    "exactPct": 76.29791666666667,
+    "sameAsBase": true
+   },
+   "decode only (no pen)": {
+    "name": "decode only (no pen)",
+    "rects": 28803,
+    "interp": 78.52001953125,
+    "drain": 2.7700002193450928,
+    "mae": 43.082850694444446,
+    "exactPct": 0,
+    "sameAsBase": false
+   },
+   "bg skip (clear to colour)": {
+    "name": "bg skip (clear to colour)",
+    "rects": 24946,
+    "interp": 88.14990234375,
+    "drain": 2473.444999933243,
+    "mae": 0.2931475694444444,
+    "exactPct": 76.30104166666666,
+    "sameAsBase": false
+   }
+  },
+  {
+   "change x by": {
+    "name": "change x by",
+    "rects": 28803,
+    "interp": 65.1201171875,
+    "drain": 5642.150000095367,
+    "mae": 0.2931579861111111,
+    "exactPct": 76.29791666666667,
+    "sameAsBase": true
+   },
+   "set x": {
+    "name": "set x",
+    "rects": 28803,
+    "interp": 77.0400390625,
+    "drain": 2266.484999895096,
+    "mae": 0.2931579861111111,
+    "exactPct": 76.29791666666667,
+    "sameAsBase": true
+   },
+   "hoisted constants": {
+    "name": "hoisted constants",
+    "rects": 28803,
+    "interp": 146.7451171875,
+    "drain": 3288.680000066757,
+    "mae": 0.2931579861111111,
+    "exactPct": 76.29791666666667,
+    "sameAsBase": true
+   },
+   "hoisted + set x": {
+    "name": "hoisted + set x",
+    "rects": 28803,
+    "interp": 79.615234375,
+    "drain": 1536.1749999523163,
+    "mae": 0.2931579861111111,
+    "exactPct": 76.29791666666667,
+    "sameAsBase": true
+   },
+   "numeric parse": {
+    "name": "numeric parse",
+    "rects": 28803,
+    "interp": 67.47998046875,
+    "drain": 3111.670000076294,
+    "mae": 0.2931579861111111,
+    "exactPct": 76.29791666666667,
+    "sameAsBase": true
+   },
+   "decode only (no pen)": {
+    "name": "decode only (no pen)",
+    "rects": 28803,
+    "interp": 65.590087890625,
+    "drain": 1.0449998378753662,
+    "mae": 43.082850694444446,
+    "exactPct": 0,
+    "sameAsBase": false
+   },
+   "bg skip (clear to colour)": {
+    "name": "bg skip (clear to colour)",
+    "rects": 24946,
+    "interp": 111.260009765625,
+    "drain": 4330.505000114441,
+    "mae": 0.2931475694444444,
+    "exactPct": 76.30104166666666,
+    "sameAsBase": false
+   },
+   "base": {
+    "name": "base",
+    "rects": 28803,
+    "interp": 164.6298828125,
+    "drain": 2500.6050000190735,
+    "mae": 0.2931579861111111,
+    "exactPct": 76.29791666666667,
+    "sameAsBase": true
+   }
+  },
+  {
+   "set x": {
+    "name": "set x",
+    "rects": 28803,
+    "interp": 39.829833984375,
+    "drain": 1669.125,
+    "mae": 0.2931579861111111,
+    "exactPct": 76.29791666666667,
+    "sameAsBase": true
+   },
+   "hoisted constants": {
+    "name": "hoisted constants",
+    "rects": 28803,
+    "interp": 123.02001953125,
+    "drain": 4727.119999885559,
+    "mae": 0.2931579861111111,
+    "exactPct": 76.29791666666667,
+    "sameAsBase": true
+   },
+   "hoisted + set x": {
+    "name": "hoisted + set x",
+    "rects": 28803,
+    "interp": 123.9150390625,
+    "drain": 2473.6150000095367,
+    "mae": 0.2931579861111111,
+    "exactPct": 76.29791666666667,
+    "sameAsBase": true
+   },
+   "numeric parse": {
+    "name": "numeric parse",
+    "rects": 28803,
+    "interp": 131.52490234375,
+    "drain": 2731.675000190735,
+    "mae": 0.2931579861111111,
+    "exactPct": 76.29791666666667,
+    "sameAsBase": true
+   },
+   "decode only (no pen)": {
+    "name": "decode only (no pen)",
+    "rects": 28803,
+    "interp": 78.739990234375,
+    "drain": 3.234999895095825,
+    "mae": 43.082850694444446,
+    "exactPct": 0,
+    "sameAsBase": false
+   },
+   "bg skip (clear to colour)": {
+    "name": "bg skip (clear to colour)",
+    "rects": 24946,
+    "interp": 26.485107421875,
+    "drain": 1682.0049998760223,
+    "mae": 0.2931475694444444,
+    "exactPct": 76.30104166666666,
+    "sameAsBase": false
+   },
+   "base": {
+    "name": "base",
+    "rects": 28803,
+    "interp": 129.0400390625,
+    "drain": 2516.694999933243,
+    "mae": 0.2931579861111111,
+    "exactPct": 76.29791666666667,
+    "sameAsBase": true
+   },
+   "change x by": {
+    "name": "change x by",
+    "rects": 28803,
+    "interp": 102.929931640625,
+    "drain": 2871.5499999523163,
+    "mae": 0.2931579861111111,
+    "exactPct": 76.29791666666667,
+    "sameAsBase": true
+   }
+  }
+ ]
+}

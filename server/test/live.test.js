@@ -317,3 +317,19 @@ test('a resize waits for the frame in flight instead of overtaking it, and dupli
   assert.equal(t.frames.length, 2, 'the echoed resyncs must not trigger more full frames');
   await teardown(t);
 });
+
+test('settle pass ignores pixels that changed only slightly (the ghost is below half a level)', async () => {
+  const t = await setup({ settleMs: 120 });
+  t.send(`h,1,${W},${H}`);
+  await t.until(() => t.frames.length === 1);
+  t.send('a,1');
+  await t.until(() => t.frames.length === 2); // settle of the first full frame
+  t.send('a,2');
+  t.fake.paint(2, 2, 6, 3, [245, 245, 245]); // white -> 245: a change of 10 levels
+  t.fake.emit('dirty');
+  await t.until(() => t.frames.length === 3);
+  t.send('a,3');
+  await t.sleep(500);
+  assert.equal(t.frames.length, 3, 'no settle frame for a tiny colour change');
+  await teardown(t);
+});

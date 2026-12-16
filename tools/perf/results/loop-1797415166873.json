@@ -1,0 +1,208 @@
+{
+ "args": {
+  "seconds": "10",
+  "reps": "3",
+  "tick": "50",
+  "configs": "all",
+  "out": "/home/rewis/orca/workspaces/scratch-browser/manta/tools/perf/results"
+ },
+ "load": [
+  4.87,
+  8.29,
+  10.6
+ ],
+ "all": {
+  "A today (poll 250, serial, pw png, K=1)": [
+   {
+    "name": "A today (poll 250, serial, pw png, K=1)",
+    "fps": 3.399822787557338,
+    "rects": 548,
+    "sendAck": 26.468017578125,
+    "latMed": 373.0166015625,
+    "latP95": 1118.96923828125,
+    "coverage": 0.1691542288557214,
+    "capMed": 200.882568359375
+   },
+   {
+    "name": "A today (poll 250, serial, pw png, K=1)",
+    "fps": 2.899762765990507,
+    "rects": 545,
+    "sendAck": 37.32470703125,
+    "latMed": 456.86376953125,
+    "latP95": 2074.51953125,
+    "coverage": 0.14427860696517414,
+    "capMed": 184.523681640625
+   },
+   {
+    "name": "A today (poll 250, serial, pw png, K=1)",
+    "fps": 3.5000929712195483,
+    "rects": 533,
+    "sendAck": 27.50341796875,
+    "latMed": 346.815673828125,
+    "latP95": 668.771240234375,
+    "coverage": 0.175,
+    "capMed": 144.55224609375
+   }
+  ],
+  "B push dirty": [
+   {
+    "name": "B push dirty",
+    "fps": 4.097980724000183,
+    "rects": 422,
+    "sendAck": 30.536865234375,
+    "latMed": 367.4326171875,
+    "latP95": 638.348876953125,
+    "coverage": 0.205,
+    "capMed": 174.1142578125
+   },
+   {
+    "name": "B push dirty",
+    "fps": 4.100005405280563,
+    "rects": 419,
+    "sendAck": 32.303466796875,
+    "latMed": 364.956298828125,
+    "latP95": 696.287353515625,
+    "coverage": 0.20398009950248755,
+    "capMed": 144.798828125
+   },
+   {
+    "name": "B push dirty",
+    "fps": 4.4000908807833286,
+    "rects": 416,
+    "sendAck": 31.6513671875,
+    "latMed": 353.431396484375,
+    "latP95": 729.760498046875,
+    "coverage": 0.22,
+    "capMed": 126.775390625
+   }
+  ],
+  "C B + CDP png optimizeForSpeed": [
+   {
+    "name": "C B + CDP png optimizeForSpeed",
+    "fps": 5.399596480350919,
+    "rects": 359,
+    "sendAck": 42.6767578125,
+    "latMed": 285.13916015625,
+    "latP95": 587.93798828125,
+    "coverage": 0.27,
+    "capMed": 80.67431640625
+   },
+   {
+    "name": "C B + CDP png optimizeForSpeed",
+    "fps": 5.299642507025222,
+    "rects": 356,
+    "sendAck": 46.622802734375,
+    "latMed": 295.79931640625,
+    "latP95": 551.776123046875,
+    "coverage": 0.263681592039801,
+    "capMed": 105.4912109375
+   },
+   {
+    "name": "C B + CDP png optimizeForSpeed",
+    "fps": 0,
+    "rects": null,
+    "sendAck": null,
+    "latMed": null,
+    "latP95": null,
+    "coverage": 0,
+    "capMed": null
+   }
+  ],
+  "D C + pipelined capture": [
+   {
+    "name": "D C + pipelined capture",
+    "fps": 3.1991956709711995,
+    "rects": 416,
+    "sendAck": 200.713134765625,
+    "latMed": 691.704345703125,
+    "latP95": 1581.004150390625,
+    "coverage": 0.15422885572139303,
+    "capMed": 138.173583984375
+   },
+   {
+    "name": "D C + pipelined capture",
+    "fps": 0,
+    "rects": null,
+    "sendAck": null,
+    "latMed": null,
+    "latP95": null,
+    "coverage": 0,
+    "capMed": null
+   },
+   {
+    "name": "D C + pipelined capture",
+    "fps": 7.599625770381375,
+    "rects": 353,
+    "sendAck": 71.101806640625,
+    "latMed": 290.192138671875,
+    "latP95": 1174.6591796875,
+    "coverage": 0.373134328358209,
+    "capMed": 72.55712890625
+   }
+  ],
+  "E D + ring K=2": [
+   {
+    "name": "E D + ring K=2",
+    "fps": 0,
+    "rects": null,
+    "sendAck": null,
+    "latMed": null,
+    "latP95": null,
+    "coverage": 0,
+    "capMed": null
+   },
+   {
+    "name": "E D + ring K=2",
+    "fps": 4.4998834380779344,
+    "rects": 421,
+    "sendAck": 317.4990234375,
+    "latMed": 673.6611328125,
+    "latP95": 1247.130126953125,
+    "coverage": 0.22,
+    "capMed": 129.720947265625
+   },
+   {
+    "name": "E D + ring K=2",
+    "fps": 0,
+    "rects": null,
+    "sendAck": null,
+    "latMed": null,
+    "latP95": null,
+    "coverage": 0,
+    "capMed": null
+   }
+  ],
+  "F D + ring K=3": [
+   {
+    "name": "F D + ring K=3",
+    "fps": 1.9990482558584597,
+    "rects": 517,
+    "sendAck": 1206.76171875,
+    "latMed": 1636.00341796875,
+    "latP95": 2508.7412109375,
+    "coverage": 0.095,
+    "capMed": 250.221435546875
+   },
+   {
+    "name": "F D + ring K=3",
+    "fps": 3.099832975308191,
+    "rects": 361,
+    "sendAck": 702.669677734375,
+    "latMed": 1067.360107421875,
+    "latP95": 2050.1708984375,
+    "coverage": 0.14925373134328357,
+    "capMed": 94.5654296875
+   },
+   {
+    "name": "F D + ring K=3",
+    "fps": 8.799520280058951,
+    "rects": 356,
+    "sendAck": 193.32373046875,
+    "latMed": 412.94091796875,
+    "latP95": 745.48046875,
+    "coverage": 0.425,
+    "capMed": 99.90283203125
+   }
+  ]
+ }
+}

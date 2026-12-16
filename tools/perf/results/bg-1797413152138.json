@@ -1,0 +1,50 @@
+{
+ "local flat": {
+  "runs": 5168,
+  "colours": 796,
+  "domRuns": 1300,
+  "rest": 3868,
+  "d1": 75558,
+  "d2": 59949
+ },
+ "local long text": {
+  "runs": 88689,
+  "colours": 2722,
+  "domRuns": 12480,
+  "rest": 76209,
+  "d1": 1110579,
+  "d2": 960783
+ },
+ "example.com": {
+  "runs": 45142,
+  "colours": 2732,
+  "domRuns": 6650,
+  "rest": 38492,
+  "d1": 588158,
+  "d2": 508349
+ },
+ "news.ycombinator.com": {
+  "runs": 89239,
+  "colours": 3741,
+  "domRuns": 10742,
+  "rest": 78497,
+  "d1": 1134502,
+  "d2": 1005572
+ },
+ "wikipedia Scratch": {
+  "runs": 75612,
+  "colours": 5302,
+  "domRuns": 7494,
+  "rest": 68118,
+  "d1": 997488,
+  "d2": 907551
+ },
+ "wikipedia Cat (image heavy)": {
+  "runs": 135552,
+  "colours": 24021,
+  "domRuns": 12416,
+  "rest": 123136,
+  "d1": 2035028,
+  "d2": 1886017
+ }
+}

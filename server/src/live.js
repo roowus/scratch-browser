@@ -16,6 +16,7 @@ import { encodeFrames } from './codec.js';
 import { EventDeduper, parseUpstream } from './events.js';
 
 const noop = () => {};
+const SETTLE_MIN_DELTA = 62; // per channel, 0..255
 
 export class LiveSession {
   /**
@@ -191,13 +192,29 @@ export class LiveSession {
 
   // ------------------------------------------------------------------ settle pass
 
-  #markTouched(runs, full) {
+  /** Remember which pixels need a second pass. A pen pass leaves ~0.8% of the OLD colour behind, so only pixels whose colour
+   *  changed by a lot matter: below SETTLE_MIN_DELTA per channel the ghost is under half a brightness level (docs/perf.md). */
+  #markTouched(runs, full, prev, next) {
     if (this.settleMs <= 0) return;
     const n = this.W * this.H;
     if (!this.touched || this.touched.length !== n) this.touched = new Uint8Array(n);
-    if (full) this.touched.fill(1);
-    else for (const r of runs) this.touched.fill(1, r.y * this.W + r.x, r.y * this.W + r.x + r.w);
-    this.touchedAny = true;
+    if (full || !prev) {
+      this.touched.fill(1);
+      this.touchedAny = true;
+      return;
+    }
+    const t = this.touched;
+    for (const r of runs) {
+      const base = r.y * this.W + r.x;
+      for (let i = 0; i < r.w; i++) {
+        const p = (base + i) * 3;
+        const d = Math.max(Math.abs(prev[p] - next[p]), Math.abs(prev[p + 1] - next[p + 1]), Math.abs(prev[p + 2] - next[p + 2]));
+        if (d >= SETTLE_MIN_DELTA) {
+          t[base + i] = 1;
+          this.touchedAny = true;
+        }
+      }
+    }
   }
 
   #clearSettle() {
@@ -272,12 +289,13 @@ export class LiveSession {
         const payloads = encodeFrames({ W: this.W, H: this.H, runs, clear: full });
         this.queue.push(...payloads);
         if (full) this.lastFullAt = Date.now();
+        const prevPicture = this.sent;
         this.sent = shot.rgb;
         this.forceFull = false;
         this.refineQueue = []; // anything unsent was drawn from the previous picture: stale now
         clearTimeout(this.settleTimer);
         this.settleTimer = null;
-        this.#markTouched(runs, full);
+        this.#markTouched(runs, full, prevPicture, shot.rgb);
         this.log(`capture: ${full ? 'full' : 'diff'} ${runs.length} runs -> ${payloads.length} frame(s)`);
       }
     } catch (e) {

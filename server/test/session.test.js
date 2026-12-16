@@ -442,3 +442,29 @@ test('proxy: the connection is pinned to the checked address, not to a fresh DNS
   assert.match(res, /^HTTP\/1\.1 200/);
   assert.match(res, /Form/);
 });
+
+bt('screenshot: the fast CDP capture is pixel-identical to Playwright\'s and has the viewport size', async (t) => {
+  const s = await open(t, {}, { W: 320, H: 240 });
+  await s.navigate(fixture.base + '/long');
+  await sleep(300);
+  const shot = await s.screenshot();
+  assert.equal(shot.W, 320);
+  assert.equal(shot.H, 240);
+  assert.equal(shot.rgb.length, 320 * 240 * 3);
+  const sharp = (await import('sharp')).default;
+  const ref = await sharp(await s.page.screenshot({ type: 'png', animations: 'allow', caret: 'hide' })).removeAlpha().raw().toBuffer();
+  assert.ok(Buffer.from(shot.rgb).equals(ref), 'CDP capture must equal the Playwright capture');
+});
+
+bt('screenshot: a focused text box does not make the picture change (caret is hidden)', async (t) => {
+  const s = await open(t, {}, { W: 400, H: 120 });
+  await s.navigate(fixture.base + '/form');
+  await s.click(30, 20); // focus the input
+  await sleep(300);
+  const shots = [];
+  for (let i = 0; i < 4; i++) {
+    shots.push(Buffer.from((await s.screenshot()).rgb));
+    await sleep(350); // spans several caret blinks
+  }
+  for (const x of shots.slice(1)) assert.ok(x.equals(shots[0]), 'picture changed between captures: the caret is blinking');
+});
