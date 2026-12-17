@@ -55,6 +55,19 @@ proc tunables {
     C_TRACK = 0xB4BAC4;     # loading bar track
     C_PROG = 0x1F6FEB;      # loading bar progress / moving segment
     C_FALLBACK = 0xFFFFFF;
+    # Settings menu (v1.5): a panel drawn over the page area (docs/protocol.md "Quality settings"). Rows of
+    # "<label>  <value>  -  +" like the zoom control; closed with the X (Escape is forwarded to the page as a key).
+    MENU_X = 270;
+    MENU_Y = 120;
+    MENU_W = 420;
+    MENU_H = 228;           # 40 title + 4 rows x 44 + 12 margin
+    MENU_ROW = 44;          # row pitch (each row's controls are 36 high)
+    MENU_LBL_X = 16;        # label offset inside the panel
+    MENU_VAL_X = 130;       # value pill offset inside the panel, 130 wide
+    MENU_MIN_X = 300;       # "-" button offset, 36 wide
+    MENU_PLUS_X = 344;      # "+" button offset, 36 wide
+    MENU_XBTN = 28;         # the close X: 28x28 at (MENU_W - 36, 6)
+    C_XCLOSE = 0xC04040;
 }
 # ------------------------------------------------------------------------------------------------------
 
@@ -73,9 +86,10 @@ proc tunables {
 %define B_SMALL 9
 %define B_FULL 10
 %define B_VIDEO 11
-list btn_x = [6, 42, 78, 116, 568, 632, 667, 726, 770, 826, 890];
-list btn_w = [32, 32, 32, 444, 56, 32, 56, 32, 56, 56, 64];
-list btn_label = ["<", ">", "", "", "Type", "-", "", "+", "Small", "Full", "Normal"];
+%define B_GEAR 12
+list btn_x = [6, 42, 78, 116, 512, 568, 604, 660, 696, 752, 808, 874];
+list btn_w = [32, 32, 32, 392, 52, 32, 52, 32, 52, 52, 62, 60];
+list btn_label = ["<", ">", "", "", "Type", "-", "", "+", "Small", "Full", "Normal", "Set"];
 list zoom_lv = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];   # Chrome's zoom levels
 var ZOOM_100 = 8;           # index of 100 in zoom_lv
 var BTN_Y = 8;
@@ -128,6 +142,25 @@ var zoom_dirty = 0;         # set by the click thread, the render loop repaints 
 var sw_dirty = 0;           # same for the Small | Full switch
 var video_mode = 0;         # video mode (docs/video-mode.md): 0 = normal, 1 = video (JPEG + posterise), 2 = video-low (half-res)
 var v_dirty = 0;            # set by the click thread, the render loop repaints the Video button
+# settings menu (v1.5): state. The quality settings are the PROJECT's copy of what it last sent (`q`); the server keeps
+# them per session and applies them to the lossy video tiers.
+list col_lv = [32, 128, 256];       # posterise colour presets (the flat palette size, docs/protocol.md "Quality settings")
+list q_lv = [40, 70, 85];           # JPEG quality presets
+var colours_i = 2;                  # index into col_lv (128)
+var jpegq_i = 2;                    # index into q_lv (70)
+# DETAIL row: the scene widths the project can switch to LIVE (k = STAGE_W / W; a true stage-resolution change needs a
+# different BUILD, see docs/project-ui.md). 480 = Small (k = 2), 960 = Full (k = 1). Middle sizes between them were
+# MEASURED AND REJECTED: k = 1.5 (640x448) leaves 25% of stage pixels badly wrong (the 1.48-unit pen cannot evenly
+# cover a 1.5-unit scene grid; same failure as the k = 4/3 and 2/3 of docs/calibration.md) -- e2e "detail middle".
+list det_lv = [480, 960];
+var det_i = 2;                      # index into det_lv (Full)
+var detail_manual = 0;              # 1 once the user picked a Detail size by hand (project-side note only: the server
+                                    # detects a manual pick from the `x` event itself, no protocol field needed)
+list menu_label = ["Colours", "Quality", "Detail", "Zoom"];
+var menu_open = 0;          # 1 while the settings panel is up
+var menu_dirty = 0;         # the panel is redrawn only when this is set (like the chrome bar)
+var menu_in = 0;            # result of menu_hit
+var mry = 0;                # y of the menu row being drawn / hit-tested
 # mouse polling (mouse_poll)
 var m_down = 0;             # mouse_down() at the previous poll
 var m_page = 0;             # 1 while the current press started on the page: its d/m/u are sent, wherever the pointer goes
@@ -472,6 +505,23 @@ proc draw_frame {
         cur_w = fw;
         cur_h = fh;
         cur_k = STAGE_W / fw;
+        # STAGE-HINT AUTO-ADAPT (v1.5, flags bit2 = 4): a FULL frame whose size the SERVER chose (the largest Detail
+        # preset that fits the player's window). Adopt it as our own requested size -- the same state a switch of ours
+        # would set -- so the wrong-size watchdog below does not ask for the old size straight back. Note: a frame the
+        # server auto-adopted is always a full frame, so this cannot flip a manual switch mid-diff.
+        if flags > 3 {
+            scene_w = fw;
+            k = STAGE_W / fw;
+            scene_h = floor((STAGE_H - BAR) / k);
+            sw_dirty = 1;
+            local di = 1;       # the menu's Detail row follows the adopted size
+            repeat length det_lv {
+                if det_lv[di] + 0 == fw {
+                    det_i = di;
+                }
+                di++;
+            }
+        }
         # A frame whose size is not the size we asked for (a stale frame from before a Small/Full switch, or a server race)
         # starts a timer; the main loop re-asks if it persists. A frame of the right size clears it.
         if fw != scene_w {
@@ -554,6 +604,12 @@ onflag {
     sw_dirty = 0;
     video_mode = 0;         # a restart goes back to normal mode (the server resets its own video mode on a restarted `h`)
     v_dirty = 0;
+    menu_open = 0;          # the settings panel starts closed; the quality settings go back to the v1.4 recipe
+    menu_dirty = 0;
+    colours_i = 2;          # 128 colours
+    jpegq_i = 2;            # JPEG q70
+    det_i = 2;              # Full
+    detail_manual = 0;
     m_down = 0;
     m_page = 0;
     m_sx = -1000;
@@ -598,6 +654,9 @@ onflag {
             last_frame_t = timer();
                     draw_frame;
                     push_event "a," & last, 1;
+                }
+                if menu_open == 1 {
+                    menu_dirty = 1;     # the frame drew underneath the panel: repaint the panel on top
                 }
             } elif jump >= RING_K {
                 # More than RING_K-1 frames behind: the slots of the in-between frames are overwritten and diffs cannot be applied
@@ -670,6 +729,10 @@ onflag {
                 if v_dirty == 1 {
                     v_dirty = 0;
                     draw_button B_VIDEO;
+                }
+                if menu_open == 1 and menu_dirty == 1 {
+                    menu_dirty = 0;
+                    draw_menu;
                 }
             }
         }
@@ -760,7 +823,11 @@ proc mouse_poll {
         if now == 1 and m_down == 0 {
             press_t = timer();
             m_page = 0;
-            if uy >= BAR {
+            menu_hit ux, uy;    # menu_in: is the press on the settings panel?
+            if menu_open == 1 and menu_in == 1 {
+                # A press on the settings panel is a menu action, never a page click (and never a d to the page).
+                menu_click ux, uy;
+            } elif uy >= BAR {
                 m_page = 1;
                 send_mouse "d", ux, uy;
                 m_t = timer();
@@ -776,6 +843,10 @@ proc mouse_poll {
                 want = 1;
             } elif now == 0 and uy >= BAR and ux > 0 and ux < STAGE_W and uy < STAGE_H {
                 want = 1;       # hover; the edges of the stage are where TurboWarp clamps a pointer that has left it
+                menu_hit ux, uy;
+                if menu_open == 1 and menu_in == 1 {
+                    want = 0;   # the pointer is over the panel: the page must not see hovers through it
+                }
             }
             if want == 1 {
                 scene_pos ux, uy;
@@ -790,8 +861,13 @@ proc mouse_poll {
         if hat_pending == 1 {
             hat_pending = 0;
             if hat_t - press_t > HAT_GRACE {
-                send_mouse "d", hat_ux, hat_uy;
-                send_mouse "u", hat_ux, hat_uy;
+                menu_hit hat_ux, hat_uy;
+                if menu_open == 1 and menu_in == 1 {
+                    menu_click hat_ux, hat_uy;  # a press the poll missed, on the panel: it is a menu action
+                } else {
+                    send_mouse "d", hat_ux, hat_uy;
+                    send_mouse "u", hat_ux, hat_uy;
+                }
                 press_t = hat_t;
             }
         }
@@ -799,11 +875,159 @@ proc mouse_poll {
     m_down = now;
 }
 
+# ------------------------------------------ settings menu (v1.5) -----------------------------------------
+# A panel drawn over the page area with the pen + the bitmap font (docs/protocol.md "Quality settings"). Rows of
+# "<label>  <value>  -  +": Colours (the posterise palette: 32 / 128 / 256), Quality (JPEG 40 / 70 / 85), Size (the
+# same Small | Full as the bar switch, sent through the same `x` event), Zoom (a readout only -- the control lives in
+# the bar and is not duplicated). A quality change sends `q,<colours>,<jpegQ>`; it costs the server one full redraw
+# (the picture on the canvas was posterised with the old levels). The panel is drawn ONLY when dirty, never per pass,
+# so it cannot slow the render loop; while it is open, a drawn frame marks it dirty again (the frame drew underneath).
+# Closing (the X, or the Set button again) needs a full frame to restore the page pixels the panel covered.
+
+proc menu_send_q {
+    local c = col_lv[colours_i] + 0;
+    local j = q_lv[jpegq_i] + 0;
+    send_event "q," & c & "," & j;
+}
+
+proc menu_close {
+    menu_open = 0;
+    # The panel was stamped over the page with the pen: those page pixels are gone. The standard resync (`x`, exactly
+    # what a seq jump uses) asks the server for a full frame; the echo rules ignore it when one is already on its way.
+    send_event "x," & scene_w & "," & scene_h & "," & last;
+}
+
+# Is the point inside the panel? (result in menu_in)
+proc menu_hit ux, uy {
+    menu_in = 0;
+    if $ux >= MENU_X and $ux < MENU_X + MENU_W and $uy >= MENU_Y and $uy < MENU_Y + MENU_H {
+        menu_in = 1;
+    }
+}
+
+# One row of the panel: "<label>  <value pill>  -  +". Zoom (k = 4) has no - / +.
+proc menu_draw_row k {
+    mry = MENU_Y + 48 + ($k - 1) * MENU_ROW;
+    text MENU_X + MENU_LBL_X, mry + 10, menu_label[$k], 1, 20, 0;
+    fill MENU_X + MENU_VAL_X, mry, 130, 36, C_FIELD;
+    local v = "";
+    if $k == 1 {
+        v = col_lv[colours_i] + 0;
+    } elif $k == 2 {
+        v = q_lv[jpegq_i] + 0;
+    } elif $k == 3 {
+        v = "Full";
+        if det_lv[det_i] + 0 != FULL_W {
+            v = "Small";
+        }
+    } else {
+        v = zoom_pct & "%";
+    }
+    text MENU_X + MENU_VAL_X + (130 - length v * 8) / 2, mry + 10, v, 1, 20, 0;
+    if $k < 4 {
+        fill MENU_X + MENU_MIN_X, mry, 36, 36, C_BTN;
+        text MENU_X + MENU_MIN_X + 4, mry + 10, "-", 1, 4, 0;
+        fill MENU_X + MENU_PLUS_X, mry, 36, 36, C_BTN;
+        text MENU_X + MENU_PLUS_X + 4, mry + 10, "+", 1, 4, 0;
+    }
+}
+
+proc draw_menu {
+    menu_dirty = 0;
+    fill MENU_X + 6, MENU_Y + 6, MENU_W, MENU_H, 0x202020;      # a drop edge so the panel reads over any page
+    fill MENU_X, MENU_Y, MENU_W, MENU_H, C_FIELD;
+    fill MENU_X, MENU_Y, MENU_W, 40, C_ACTIVE;
+    text MENU_X + (MENU_W - length "Settings" * 8) / 2, MENU_Y + 12, "Settings", 1, 20, 1;
+    fill MENU_X + MENU_W - 36, MENU_Y + 6, MENU_XBTN, MENU_XBTN, C_XCLOSE;
+    text MENU_X + MENU_W - 36 + 10, MENU_Y + 12, "X", 1, 4, 1;
+    menu_draw_row 1;
+    menu_draw_row 2;
+    menu_draw_row 3;
+    menu_draw_row 4;
+}
+
+# A press inside the panel (menu_hit first). Every action repaints the row (menu_dirty), so the press can land on the
+# press edge (mouse_poll) OR come from the click hat's fallback (a press the poll missed) -- never both: the hat
+# fallback only fires when the poll saw no press edge within HAT_GRACE.
+proc menu_click ux, uy {
+    # the X closes
+    if $ux >= MENU_X + MENU_W - 36 and $ux < MENU_X + MENU_W - 8 and $uy >= MENU_Y + 6 and $uy < MENU_Y + 6 + MENU_XBTN {
+        menu_close;
+    } else {
+        mry = MENU_Y + 48;
+        local k = 1;
+        repeat 3 {
+            if $uy >= mry and $uy < mry + 36 {
+                if $ux >= MENU_X + MENU_MIN_X and $ux < MENU_X + MENU_MIN_X + 36 {
+                    menu_step k, 0 - 1;
+                } elif $ux >= MENU_X + MENU_PLUS_X and $ux < MENU_X + MENU_PLUS_X + 36 {
+                    menu_step k, 1;
+                }
+            }
+            mry += MENU_ROW;
+            k++;
+        }
+    }
+}
+
+# Step row `k` by `d` (+1 / -1) and send the setting. Rows 1 and 2 both re-send the WHOLE quality setting
+# (`q,<colours>,<jpegQ>`), which is one event, applied atomically server-side. Row 3 toggles Small | Full through
+# the same `x` path as the bar switch.
+proc menu_step k, d {
+    if $k == 1 {
+        local old_c = colours_i;
+        colours_i += $d;
+        if colours_i < 1 {
+            colours_i = 1;
+        }
+        if colours_i > length col_lv {
+            colours_i = length col_lv;
+        }
+        if colours_i != old_c {
+            menu_send_q;
+            menu_dirty = 1;
+        }
+    } elif $k == 2 {
+        local old_q = jpegq_i;
+        jpegq_i += $d;
+        if jpegq_i < 1 {
+            jpegq_i = 1;
+        }
+        if jpegq_i > length q_lv {
+            jpegq_i = length q_lv;
+        }
+        if jpegq_i != old_q {
+            menu_send_q;
+            menu_dirty = 1;
+        }
+    } else {
+        # Detail: step through the scene-size presets (the same `x` path as the bar switch). The server's auto-adapt
+        # stops acting once the user has picked a Detail row by hand (docs/protocol.md "Quality settings").
+        detail_manual = 1;
+        local old_i = det_i;
+        det_i += $d;
+        if det_i < 1 {
+            det_i = 1;
+        }
+        if det_i > length det_lv {
+            det_i = length det_lv;
+        }
+        if det_i != old_i {
+            set_scene det_lv[det_i] + 0;
+            sw_dirty = 1;           # the bar switch reflects the scene we just asked for
+            menu_dirty = 1;
+            send_event "x," & scene_w & "," & scene_h & "," & last;
+        }
+    }
+}
+
+
 # ------------------------------------------ thread B: chrome bar clicks ----------------------------------
 proc zoom_to i {
     zoom_i = $i;
     zoom_pct = zoom_lv[zoom_i] + 0;     # + 0: goboscript stores list numbers as "100.0"
     zoom_dirty = 1;
+    menu_dirty = 1;                     # the panel's Zoom readout follows (only redrawn while it is open)
     send_event "z," & zoom_pct;
 }
 
@@ -847,8 +1071,10 @@ proc bar_click ux {
         }
     }
     # Small | Full: clicking the ACTIVE segment does nothing at all; the other one switches (and sends `x`).
+    # A manual pick here is a Detail choice too: the server's auto-adapt stands down (docs/protocol.md).
     if hit == B_SMALL {
         if scene_w == FULL_W {
+            detail_manual = 1;
             set_scene SMALL_W;
             sw_dirty = 1;
             send_event "x," & scene_w & "," & scene_h & "," & last;
@@ -856,6 +1082,7 @@ proc bar_click ux {
     }
     if hit == B_FULL {
         if scene_w != FULL_W {
+            detail_manual = 1;
             set_scene FULL_W;
             sw_dirty = 1;
             send_event "x," & scene_w & "," & scene_h & "," & last;
@@ -863,6 +1090,15 @@ proc bar_click ux {
     }
     if hit == B_VIDEO {
         video_toggle;
+    }
+    if hit == B_GEAR {
+        # The settings panel (docs/protocol.md "Quality settings"): the Set button toggles it over the page area.
+        if menu_open == 1 {
+            menu_close;
+        } else {
+            menu_open = 1;
+            menu_dirty = 1;
+        }
     }
 }
 

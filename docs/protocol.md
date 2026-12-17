@@ -72,7 +72,10 @@ rect   := x(4) y(4) w(4)                                  = 12 digits
 
 - `ver` = `1`.
 - `W`,`H` = scene size in scene pixels (the size of the picture the server rendered). Max 9999.
-- `flags`: bit0 (value 1) = "clear first": project does `erase all` before drawing. Other bits must be 0.
+- `flags`: bit0 (value 1) = "clear first": project does `erase all` before drawing. bit2 (value 4) = "the SERVER chose
+  this scene size" (stage-hint auto-adapt, see "Quality settings (v1.5)"): on a FULL frame only, the project adopts
+  the size as its own requested size. bit1 (value 2) is reserved by the frame-group proposal (docs/high-motion.md).
+  All other bits must be 0.
 - `rgb` = 24-bit colour as a decimal integer, `0..16777215` (`R*65536 + G*256 + B`), 8 digits.
 - A group draws `n` rectangles of height `h` (scene pixels) in colour `rgb`. v1 servers only emit `h = 1` (horizontal runs);
   the field exists so large flat areas can later be drawn with a thicker pen.
@@ -140,7 +143,8 @@ event := id "," type ( "," arg )*
 | `m` | `x`,`y` | mouse MOVED to scene pixel (x,y); hovers, and drags while a button is down |
 | `u` | `x`,`y` | mouse button UP at scene pixel (x,y) |
 | `z` | `percent` | page zoom, Chrome-style: 25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500 (see "View: resolution and zoom") |
-| `v` | `mode` | video mode (v1.4): 0 = normal, 1 = video (JPEG q70 + posterise, same scene size), 2 = video-low (half-res + posterise). Sent by the project when the user toggles. See "Video mode (v1.4)" |
+| `v` | `mode` | video mode (v1.4): 0 = normal, 1 = video (JPEG + posterise, same scene size), 2 = video-low (half-res + posterise). Sent by the project when the user toggles. See "Video mode (v1.4)" |
+| `q` | `colours`,`jpegQ` | quality settings (v1.5): the posterise palette size (8..256, see "Quality settings (v1.5)") and the JPEG capture quality (30..95). Sent by the settings menu; both arguments are clamped into range, never dropped. See "Quality settings (v1.5)" |
 | `s` | `x`,`y`,`dy` | scroll wheel at (x,y), `dy` pixels (positive = down) |
 | `k` | `key` | key PRESS (down+up at once); `key` is a Scratch key name (`a`, `enter`, `backspace`, `up arrow`, `space`, ...). Only used when a held key cannot express the press (see "Key input") |
 | `kd` | `key` | key DOWN (held); games hold keys (Right + Space) |
@@ -226,6 +230,59 @@ the server produces them.
   with the `st` convention (see "Status"), so the user sees why the picture softened.
 - The server remembers the mode per project; a project restart (a restarted `h`) resets it to normal (the project's
   onflag resets its toggle too).
+
+## Quality settings (v1.5)
+
+The user's feedback on video mode: the frame rate is good, the colour is bad. Both knobs of the lossy recipe are now
+USER settings, chosen in the project's settings menu and carried to the server with ONE upstream event:
+
+    q,<colours>,<jpegQ>
+
+- `colours` = the FLAT posterise palette size, 8..256. The wire representation is this one flat count; the server maps
+  it to per-channel power-of-two levels (the bit-mask posterise of server/src/qm.js) by snapping to the NEAREST entry
+  of `QUALITY_PRESETS`: 8 = 2x2x2, 16 = 2x4x2, 32 = 2x8x2, 64 = 4x4x4, 128 = 4x8x4 (the v1.4 recipe), 256 = 4x8x8.
+  Green always gets the most levels. (A per-channel-levels wire format was rejected: one flat count is what a menu
+  shows, and 216 = 6x6x6 is not expressible by the bit-mask posterise.)
+- `jpegQ` = the JPEG capture quality, 30..95. Defaults: 128 colours, q70 (exactly the v1.4 recipe).
+- Both arguments are CLAMPED by the event parser (events.js), never dropped; `q,<colours>` (no quality) keeps the
+  current jpegQ. A repeated identical `q` does nothing.
+- Applying: the server stores the pair on the LiveSession (persisted per session: it survives a dead browser session
+  and a project restart; a NEW connection starts at the defaults) and pushes it into the lossy tiers via
+  setCaptureFormat + the frameTransform. In NORMAL mode (PNG, identity transform) the settings are stored but unused
+  and NO resync is sent.
+- A `q` change WHILE A LOSSY TIER IS ACTIVE costs ONE FULL REDRAW (like a `v` change): the canvas holds a picture
+  posterised with the OLD levels, so the diff is only valid after a FLAG_CLEAR resync. The menu should send `q` once
+  per adjustment, not continuously.
+- The settings menu (project UI): the bar's **Set** button opens a panel over the page area with rows of
+  "<label>  <value>  -  +": **Colours** (32 / 128 / 256), **Quality** (JPEG 40 / 70 / 85), **Detail** (Small / Full),
+  **Zoom** (a readout only -- the zoom control stays in the bar and is NOT duplicated). The panel is drawn with the
+  pen + bitmap font, ONLY when dirty (it never runs per render pass and cannot slow the loop); a drawn frame marks it
+  dirty again so it repaints over the page. A press on the panel is a menu action and is never forwarded to the page.
+  Closing (the red X, or Set again) asks for the page back with the standard `x` resync -- one full redraw, the same
+  cost as opening it was: the panel was stamped over the pen layer with the pen. Escape is NOT intercepted (it is a
+  page key).
+
+- **DETAIL / stage resolution (v1.5).** The Detail row chooses the SCENE size the project requests live (the same `x`
+  path as the bar's Small | Full switch, which remain as shortcuts): 960x672 (k = 1) and 480x336 (k = 2). Sizes
+  between them were MEASURED AND REJECTED: k = 1.5 (640x448) leaves ~25% of stage pixels badly wrong (the trimmed
+  pen cannot evenly cover a 1.5-unit scene grid; the same failure class as k = 4/3 and 2/3, docs/calibration.md), so
+  only k = 1 and k = 2 ship. A TRUE resolution increase (more pixels than the k = 1 scene) is NOT a live setting: it
+  needs a different BUILD with a bigger stage (e.g. 1280x960), which is one command --
+  `node tools/e2e/sb3.mjs --stage=1280x960 out.sb3` (rewrites STAGE_W / STAGE_H / FULL_W and goboscript.toml; the bar
+  layout keeps its 960-space pixel positions and must be re-laid-out by hand for a shipped variant). The e2e suite
+  verifies a 1280x960 build draws its 1280x912 scene pixel-perfect (MAE 0.4).
+
+- **STAGE HINT / auto-adapt to the window (v1.5).** The project cannot sense the player's window or fullscreen size;
+  the PACKAGED PLAYER page can. With `node tools/package/package.mjs --stage-hint`, the page's WebSocket constructor
+  is wrapped so every cloud connection URL carries `?stage=<canvas CSS W>x<H>`, and the page reloads itself (once,
+  debounced 2 s) when fullscreen mode is entered or left -- a WebSocket URL can only change on a (re)connect. The
+  server reads the hint once per connection at upgrade time (CloudConnection.stageHint; absent or malformed = no
+  hint). LiveSession then applies it ONCE per connection, before the user picks anything: the largest supported k
+  preset (1, 2) whose scene fits the window becomes the scene size, sent as a full frame with flags bit2 ("adopt this
+  size") so the project takes it as its own requested size instead of asking for the old one back with its
+  wrong-size watchdog. A manual size pick by the project (any `x` event) makes detailManual: the hint never acts
+  again for this connection; a project restart or a fresh browser session re-applies it. On turbowarp.org (no hint)
+  nothing changes.
 
 ## Status (`☁ st`)
 

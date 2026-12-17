@@ -17,6 +17,35 @@ export const POSTERISE_128 = [6, 5, 6];
 /** Posterise to 64 colours: 4x4x4 levels per channel. */
 export const POSTERISE_64 = [6, 6, 6];
 
+/**
+ * QUALITY (v1.5): the wire representation is a FLAT COLOUR COUNT (`q,<count>,<jpegQ>`, 8..256), mapped to per-channel
+ * power-of-two levels by this table (green always gets the most levels). A count that is not in the table snaps to the
+ * NEAREST entry. 256 = 4x8x8 (the finest the bit-mask posterise can express under 256 without starving green).
+ */
+export const QUALITY_PRESETS = [
+  { count: 8, levels: [7, 7, 7] }, //   2x 2x 2
+  { count: 16, levels: [7, 6, 7] }, //  2x 4x 2
+  { count: 32, levels: [7, 5, 7] }, //  2x 8x 2
+  { count: 64, levels: [6, 6, 6] }, //  4x 4x 4
+  { count: 128, levels: [6, 5, 6] }, // 4x 8x 4
+  { count: 256, levels: [6, 5, 5] }, // 4x 8x 8
+];
+
+/** JPEG quality range of the `q` event's second argument (events.js clamps into it before we see it). */
+export const JPEG_Q_MIN = 30;
+export const JPEG_Q_MAX = 95;
+export const clampJpegQ = (q) => Math.min(JPEG_Q_MAX, Math.max(JPEG_Q_MIN, Math.round(Number(q))));
+
+/** Map a flat colour count (already clamped to 8..256) to its per-channel levels. */
+export function levelsForCount(count) {
+  const c = Math.min(256, Math.max(8, Math.round(Number(count))));
+  let best = QUALITY_PRESETS[0];
+  for (const p of QUALITY_PRESETS) {
+    if (Math.abs(p.count - c) < Math.abs(best.count - c)) best = p;
+  }
+  return { count: best.count, levels: best.levels };
+}
+
 /** Upstream `v,<mode>` values (docs/protocol.md "Video mode (v1.4)"). */
 export const VIDEO_MODE = { NORMAL: 0, VIDEO: 1, VIDEO_LOW: 2 };
 

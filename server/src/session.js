@@ -39,6 +39,27 @@ export const LIMITS = {
   maxStatusLength: 200,
 };
 
+/**
+ * Per-page JS heap budget, in MB: env HEAP_MB, default 1536, 0 = no limit (not recommended). Media pages grow big:
+ * YouTube's polymer + player + ads heap passes 768 MB well within a long watch (the old default), and a page that
+ * hits Chromium's own cap dies with exactly the "something went wrong"-class errors we were chasing. Two limits are
+ * derived from ONE number so the memory math stays honest:
+ *   * the V8 old-space cap (--max-old-space-size) = 1.25 x HEAP_MB -- the HARD ceiling (the renderer aborts there);
+ *   * the heap watchdog (maxHeapBytes below) closes the session GRACEFULLY at HEAP_MB, so the project reconnects to a
+ *     fresh session instead of the page crashing under it.
+ * Per-session memory math (why 1536): a maxed-out session costs ~1.25 x HEAP_MB of JS heap plus ~0.5-0.7 GB of
+ * non-JS renderer memory (DOM, video decode buffers, compositor). On a 6 GB container that is
+ * MAX_SESSIONS x (1.25 x HEAP_MB + ~0.7 GB): 2-3 sessions at the 1536 default, or set HEAP_MB=1024 for 4.
+ */
+export function heapMb() {
+  const v = Number(process.env.HEAP_MB);
+  if (!Number.isFinite(v) || v < 0) return 1536;
+  return Math.round(v);
+}
+
+/** The V8 old-space cap derived from a heap budget (see heapMb): 1.25x, so the graceful watchdog wins the race. */
+export const v8CapMb = (mb) => (mb > 0 ? Math.round(mb * 1.25) : 0);
+
 /** Thrown by a capture that raced with a view change (resolution / zoom); callers simply look again. */
 export class StaleCapture extends Error {}
 
@@ -106,8 +127,8 @@ export const LAUNCH_ARGS = [
   // Keep WebRTC from opening UDP sockets towards arbitrary addresses (route() cannot see those).
   '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
   '--webrtc-ip-handling-policy=disable_non_proxied_udp',
-  // Cap the JS heap per renderer (MB).
-  '--js-flags=--max-old-space-size=512',
+  // Cap the JS heap per renderer (MB), derived from HEAP_MB (heapMb above); the watchdog closes gracefully below it.
+  ...(v8CapMb(heapMb()) > 0 ? [`--js-flags=--max-old-space-size=${v8CapMb(heapMb())}`] : []),
 ];
 
 // `--disable-extensions` is itself something pages can notice and an ordinary Chrome does not pass.
@@ -495,7 +516,7 @@ const MUTATION_COUNTER_SCRIPT = `(() => {
  *  navigationTimeoutMs  default 15000
  *  idleTimeoutMs      close after this long without any method call (0 = never, default 10 min)
  *  maxLifetimeMs      close after this long in total (0 = never, default 1 h)
- *  maxHeapBytes       close if the page JS heap exceeds this (0 = never, default 768 MiB)
+ *  maxHeapBytes       close if the page JS heap exceeds this (0 = never; default HEAP_MB MB = 1536 MiB, see heapMb)
  *  pollMs             poll interval for page changes (0 = off, default 50; was 250, which capped small updates at ~4 per second)
  *  pollAlways         emit 'dirty' on every poll even if no DOM mutation was seen (canvas/video/animations)
  *  screencast         push-based capture (default: env SCREENCAST=1, else off). Chromium streams every lossless PNG frame it composites
@@ -600,7 +621,7 @@ export class BrowserSession extends EventEmitter {
       navigationTimeoutMs: LIMITS.navigationTimeoutMs,
       idleTimeoutMs: 10 * 60_000,
       maxLifetimeMs: 60 * 60_000,
-      maxHeapBytes: 768 * 1024 * 1024,
+      maxHeapBytes: heapMb() * 1024 * 1024,
       pollMs: 50,
       pollAlways: false,
       screencast: process.env.SCREENCAST === '1',

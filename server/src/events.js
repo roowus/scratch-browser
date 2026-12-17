@@ -61,6 +61,13 @@ export const EVENT_TYPES = {
   // video mode (v1.4): the user picked a lossy capture tier. 0 = normal, 1 = video (JPEG + posterise, same scene size),
   // 2 = video-low (half-res + posterise; the project also sends `x` for the smaller scene). See docs/video-mode.md.
   v: [{ name: 'mode', kind: INT, min: 0, max: 2 }],
+  // quality settings (v1.5): the user's VIDEO QUALITY from the settings menu. `colours` = the flat posterise palette
+  // size (8..256, mapped to per-channel levels by server/src/qm.js levelsForCount), `jpegQ` = the JPEG capture quality
+  // (30..95). Both are clamped into range here, never dropped. jpegQ is optional (an old menu omits it = keep).
+  q: [
+    { name: 'colours', kind: INT, min: 8, max: 256 },
+    { name: 'jpegQ', kind: INT, min: 30, max: 95, optional: true },
+  ],
   k: [{ name: 'key', kind: STR }],
   // key down / key up (v1.3, games): hold a key instead of a press flash. Same key vocabulary as `k`.
   // The server dedupes (kd while already down is a no-op, ku only for a held key) and releases every

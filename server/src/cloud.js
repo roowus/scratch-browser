@@ -49,6 +49,18 @@ export class CloudConnection extends EventEmitter {
     this.user = null;
     /** Last known value of every variable, from either side. */
     this.vars = new Map();
+    // STAGE HINT (v1.5): the packaged player (tools/package/package.mjs with --stage-hint) patches its WebSocket so
+    // every connection URL carries `?stage=<canvas CSS W>x<H>`; the player page knows the window / fullscreen size the
+    // project cannot see. Read ONCE at upgrade time (a change of window size reconnects), used by the LiveSession's
+    // auto-adapt policy (docs/protocol.md "Quality settings"). null = no hint (turbowarp.org players, tests).
+    this.stageHint = null;
+    try {
+      const u = new URL(request?.url ?? '', 'http://x');
+      const m = /^(\d{2,5})x(\d{2,5})$/.exec(u.searchParams.get('stage') ?? '');
+      if (m) this.stageHint = { W: Number(m[1]), H: Number(m[2]) };
+    } catch {
+      /* no hint */
+    }
 
     // A malformed message (or a listener throwing on one) must close only this connection, never the process.
     ws.on('message', (data, isBinary) => {

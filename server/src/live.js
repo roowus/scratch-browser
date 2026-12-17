@@ -18,7 +18,7 @@ import { BrowserSession } from './session.js';
 import { diffToRuns, fullFrameRuns } from './diff.js';
 import { encodeFrames, MAX_PAYLOAD_DIGITS } from './codec.js';
 import { EventDeduper, parseUpstream } from './events.js';
-import { captureFormatFor, posterise, VIDEO_MODE } from './qm.js';
+import { captureFormatFor, isVideoMode, levelsForCount, posterise, VIDEO_MODE } from './qm.js';
 
 const noop = () => {};
 const SETTLE_MIN_DELTA = 62; // per channel, 0..255
@@ -51,6 +51,10 @@ export class LiveSession {
     this.log = opts.log ?? noop;
 
     this.deduper = new EventDeduper();
+    // STAGE HINT (v1.5): the packaged player's window / fullscreen size, `?stage=WxH` on the connection URL (read at
+    // upgrade time by CloudConnection). Drives the one-shot auto-adapt of the Detail (scene size), see #stageAutoApply.
+    this.stageHint = conn.stageHint ?? null;
+    this.detailManual = false; // the project asked for a size itself (an `x`): auto-adapt stands down for this connection
     this.session = null;
     this.W = 0;
     this.H = 0;
@@ -67,6 +71,11 @@ export class LiveSession {
     // TRANSFORMED picture (the project draws the transformed pixels, so the diff must be against what it drew). `videoAuto`
     // switches video on/off by itself on heavy/light content (manual `v` overrides it for the session).
     this.videoMode = VIDEO_MODE.NORMAL;
+    // QUALITY (v1.5, the `q` event): the user's colour count and JPEG quality for the lossy tiers. Defaults match the
+    // v1.4 recipe (128 colours, JPEG q70). Persisted per session: they survive a #sessionGone (re-applied to every
+    // fresh session by #applyCaptureFormat) and a project restart; only a new connection starts at the defaults again.
+    this.colours = 128;
+    this.jpegQ = 70;
     this.frameTransform = opts.frameTransform ?? null; // (rgb, W, H) => rgb; default identity
     this.videoAuto = opts.videoAuto ?? false;
     this.videoHighStrokes = opts.videoHighStrokes ?? VIDEO_HIGH_STROKES;
@@ -86,6 +95,7 @@ export class LiveSession {
     this.fullEndSeq = 0; // seq of the last payload of the most recently WRITTEN full capture
     this.sent = null; // RGB the project has (or will have once the queue is drained)
     this.forceFull = true;
+    this.forceAdopt = false; // the next FULL frame tells the project to adopt the size (stage-hint auto-adapt only)
     this.lastFullAt = 0;
     this.sizeMismatches = 0;
     this.laterTimers = new Set();
@@ -154,7 +164,7 @@ export class LiveSession {
       if (restarted && ev.type === 'h') ev.restarted = true; // ids went back to 1: this hello is a project restart, not a keep-alive
       if (ev.type === 'a') this.#onAck(Number(ev.args[0])); // never queue acks behind slow page actions
       else if ((ev.type === 'd' || ev.type === 'm' || ev.type === 'u' || ev.type === 'kd' || ev.type === 'ku') && this.started) this.#enqueueMouse(ev);
-      else if ((ev.type === 'x' || ev.type === 'z' || ev.type === 'v') && this.started) this.resizeChain = this.resizeChain.then(() => this.#handle(ev)).catch((e) => this.log('event error', ev.type, e?.message)); // not behind a navigation; v is ordered with x/z so a mode + size change resyncs once
+      else if ((ev.type === 'x' || ev.type === 'z' || ev.type === 'v' || ev.type === 'q') && this.started) this.resizeChain = this.resizeChain.then(() => this.#handle(ev)).catch((e) => this.log('event error', ev.type, e?.message)); // not behind a navigation; v/q are ordered with x/z so a mode + quality + size change applies in order
       else this.chain = this.chain.then(() => this.#handle(ev)).catch((e) => this.log('event error', ev.type, e?.message));
     }
   }
@@ -246,10 +256,14 @@ export class LiveSession {
         // auto policy off for the rest of the session. The scene SIZE for the half-res tier is the project's job (it reuses the
         // `x` path, exactly like the Small switch); `v` only changes the capture format + transform and forces a full resync.
         return this.#setVideoMode(Number(a[0]), { manual: true });
+      case 'q':
+        // QUALITY (v1.5): the user picked the posterise colour count and the JPEG quality (events.js clamped both).
+        return this.#setQuality(a[0], a[1]);
       case 'x': {
         // `x,W,H`: the SCENE size (what the project draws). Full = the base from `h`, Small = base / 2: same layout, fewer pixels.
         const W = Number(a[0]);
         const H = Number(a[1]);
+        this.detailManual = true; // the project picked a size (Detail row / bar switch / its own resync): auto-adapt stands down
         // The project also sends `x` when it notices a seq jump (or a wrong-size picture). If the size is unchanged and a full
         // frame is already on its way, that request is just an echo of the same event: do not start another full repaint.
         // "On its way" = not yet captured/written, or written AFTER the last frame the project says it consumed (`a[2]`). A full
@@ -335,6 +349,11 @@ export class LiveSession {
     // `h` defines the base (Full) size and carries the project's zoom (a restart sends 100, a keep-alive re-announces it),
     // so a reconnect restores the user's zoom atomically instead of the server guessing.
     await this.#resize(W, H, true, { base: { W, H }, zoom: zoomArg > 0 ? zoomArg : undefined });
+    if (restarted) {
+      // The project reset itself to Full (its onflag); the stage hint applies again (its detailManual state is gone too).
+      this.detailManual = false;
+      await this.#stageAutoApply();
+    }
   }
 
   /** The project took `last` from the cloud `seq` when it started, which still holds the old run's number. Say "0" first so a frame
@@ -357,6 +376,7 @@ export class LiveSession {
     this.sent = null;
     this.forceFull = true;
     this.resetSeq = true; // the project holds the old numbering: tell it before frame 1
+    this.detailManual = false; // the fresh session gets the stage hint applied again
     this.#dropQueue();
     this.#clearSettle();
     clearTimeout(this.ackTimer);
@@ -410,6 +430,7 @@ export class LiveSession {
       this.started = true;
       // A fresh session starts at zoom 1: if the hello carried a different zoom, apply it now.
       if (this.zoom !== 100) await this.#setView(W, H, this.base, this.zoom);
+      await this.#stageAutoApply(); // one-shot: the largest Detail preset that fits the player's window (stage hint)
       if (this.startUrl) this.session.navigate(this.startUrl).catch(noop);
     } else if (`${W}x${H}|${this.base.W}x${this.base.H}|${this.zoom}` !== this.viewKey || W !== this.W || H !== this.H) {
       await this.#setView(W, H, this.base, this.zoom);
@@ -438,11 +459,65 @@ export class LiveSession {
 
   // ------------------------------------------------------------------ video mode (docs/video-mode.md)
 
-  /** Push the current video mode's capture format + frame transform onto the session. */
+  /** Push the current video mode's capture format + frame transform onto the session. In a lossy tier the USER's
+   *  quality settings (`q` event) override the tier's built-in defaults; in normal mode they are simply unused. */
   async #applyCaptureFormat() {
     const spec = captureFormatFor(this.videoMode);
-    this.frameTransform = spec.posterise ? (rgb, W, H) => posterise(rgb, W, H, spec.levels) : null;
+    if (isVideoMode(this.videoMode)) {
+      spec.quality = this.jpegQ;
+      spec.levels = levelsForCount(this.colours).levels;
+    }
+    this.frameTransform = spec.levels ? (rgb, W, H) => posterise(rgb, W, H, spec.levels) : null;
     if (typeof this.session?.setCaptureFormat === 'function') await this.session.setCaptureFormat(spec.format, spec.quality);
+  }
+
+  /**
+   * QUALITY (v1.5, the `q,<colours>,<jpegQ>` event): store the user's colour count (a flat palette size, mapped to
+   * per-channel levels by qm.levelsForCount) and JPEG quality. Like a mode change, a change is a FULL-FRAME RESYNC --
+   * the picture on the project's canvas was posterised with the OLD levels, so a diff against it is only valid when
+   * the transform is unchanged; the resync costs one full redraw. In normal mode (PNG, identity transform) nothing on
+   * the wire or in the pipeline uses these settings yet: store them for the next switch to a lossy tier, no resync.
+   * jpegQ omitted (`q,<colours>` alone) keeps the current quality.
+   */
+  async #setQuality(colours, jpegQ) {
+    const c = levelsForCount(colours).count;
+    const q = jpegQ === undefined || jpegQ === null ? this.jpegQ : Math.min(95, Math.max(30, Math.round(Number(jpegQ))));
+    if (c === this.colours && q === this.jpegQ) return; // idempotent (a repeated q)
+    this.colours = c;
+    this.jpegQ = q;
+    this.log(`quality -> ${c} colours, jpeg q${q}`);
+    if (!isVideoMode(this.videoMode)) return;
+    await this.#applyCaptureFormat();
+    this.#resync();
+  }
+
+  /**
+   * STAGE HINT auto-adapt (docs/protocol.md "Quality settings"). The packaged player tells the server its window /
+   * fullscreen size (`?stage=WxH` on the connection URL); the project cannot see it. Once per connection, before the
+   * user has picked a Detail size by hand, pick the LARGEST supported scene (the k presets of the Detail row: 1, 2 --
+   * keep in sync with det_lv in scratch/browser/main.gs; k = 1.5 was measured unusable, see the DETAIL note there)
+   * that fits inside the window, so a fullscreen player gets every pixel the project can produce and a small embedded
+   * one does not ship pixels nobody can see. A TRUE
+   * resolution increase beyond the k = 1 scene needs a bigger-stage BUILD (tools/e2e/sb3.mjs --stage WxH); auto-adapt
+   * only chooses between the presets the running build supports. A manual `x` (detailManual) wins for the rest of the
+   * connection; a project restart re-applies the hint (the project resets itself to Full too).
+   */
+  #stageAutoApply() {
+    if (!this.stageHint || !this.started || this.detailManual || !this.base) return;
+    for (const k of [1, 2]) {
+      const W = Math.floor(this.base.W / k);
+      const H = Math.floor(this.base.H / k);
+      if (W <= this.stageHint.W && H <= this.stageHint.H) {
+        if (W !== this.W || H !== this.H) {
+          this.log(`stage hint ${this.stageHint.W}x${this.stageHint.H}: Detail ${W}x${H} (k=${k})`);
+          // The project did not ask for this size: tell it to adopt it (flags bit2 on the resync full frame),
+          // or its wrong-size watchdog would ask for its own size back 2 s later.
+          this.forceAdopt = true;
+          return this.#resize(W, H, true);
+        }
+        return;
+      }
+    }
   }
 
   /**
@@ -680,7 +755,8 @@ export class LiveSession {
       const full = this.forceFull || !this.sent || this.sent.length !== pic.length;
       const runs = full ? fullFrameRuns(pic, this.W, this.H) : diffToRuns(this.sent, pic, this.W, this.H);
       if (full || runs.length) {
-        const payloads = encodeFrames({ W: this.W, H: this.H, runs, clear: full, maxDigits: this.maxDigits, endOfBatch: this.frameGroups });
+        const payloads = encodeFrames({ W: this.W, H: this.H, runs, clear: full, maxDigits: this.maxDigits, endOfBatch: this.frameGroups, adopt: full && this.forceAdopt });
+        this.forceAdopt = false; // the adopt hint rides exactly one full frame (the first payload carries it)
         this.queue.push(...payloads); // `queue` was empty: a capture only starts when nothing is waiting
         if (full) {
           this.lastFullAt = Date.now();

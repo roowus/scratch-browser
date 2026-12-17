@@ -1,5 +1,17 @@
 # Video mode: a lossy capture tier for heavy pages
 
+> **QUALITY KNOBS (v1.5).** The user found the frame rate good but the colour lossy; both knobs of the recipe are now
+> USER settings, chosen in the settings menu (the bar's **Set** button) and carried by the `q,<colours>,<jpegQ>`
+> upstream event: `colours` is the flat posterise palette size (8..256, mapped to per-channel power-of-two levels by
+> `QUALITY_PRESETS` in server/src/qm.js: 32 = 2x8x2, 128 = 4x8x4 (the default), 256 = 4x8x8; green favoured), and
+> `jpegQ` is the JPEG capture quality (30..95, default 70), applied live to BOTH capture paths via setCaptureFormat
+> and to the diff via the frameTransform. A `q` change in an active tier costs one full redraw (a resync, like a `v`
+> change) -- the menus sends one `q` per adjustment, not a stream. In normal mode the pair is stored but unused (no
+> resync). Full details: docs/protocol.md "Quality settings (v1.5)". The measured trade-off (below) still holds: the
+> ONLY reason to raise the palette is visible banding; every doubling of colours multiplies strokes, and the
+> draw ceiling (~50k strokes/s) is what caps the frame rate.
+
+
 > **IMPLEMENTED (protocol v1.4).** Shipped as: `server/src/qm.js` (`posterise`, `captureFormatFor`),
 > `server/src/session.js` (`captureFormat`/`jpegQuality` for BOTH the screencast and captureScreenshot paths;
 > `setCaptureFormat()` restarts the stream), `server/src/live.js` (a `frameTransform` hook applied before the diff,

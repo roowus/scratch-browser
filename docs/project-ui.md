@@ -11,18 +11,38 @@ the page area starts at y = 48. The layout lives in ONE place, the lists `btn_x`
 | 1 | `<` back | 6 | 32 | `b` |
 | 2 | `>` forward | 42 | 32 | `f` |
 | 3 | reload icon | 78 | 32 | `r` |
-| 4 | URL / status field | 116 | 444 | opens the `ask` prompt, then `n,<text>`; shows `st` (52 chars) |
-| 5 | `Type` | 568 | 56 | `ask`, then `t,<text>` |
-| 6 | `-` zoom out | 632 | 32 | next lower level, `z,<percent>` (nothing at 25) |
-| 7 | `<percent>%` readout | 667 | 56 | reset to 100 (`z,100`; nothing when already 100) |
-| 8 | `+` zoom in | 726 | 32 | next higher level, `z,<percent>` (nothing at 500) |
-| 9 | `Small` segment | 770 | 56 | switch to Small (`x,480,336,last`); nothing if Small is active |
-| 10 | `Full` segment | 826 | 56 | switch to Full (`x,960,672,last`); nothing if Full is active |
-| 11 | `Normal`/`Video`/`Low` | 890 | 64 | video toggle: cycle normal -> video -> video-low -> normal, `v,<mode>` (see below) |
+| 4 | URL / status field | 116 | 392 | opens the `ask` prompt, then `n,<text>`; shows `st` (46 chars) |
+| 5 | `Type` | 512 | 52 | `ask`, then `t,<text>` |
+| 6 | `-` zoom out | 568 | 32 | next lower level, `z,<percent>` (nothing at 25) |
+| 7 | `<percent>%` readout | 604 | 52 | reset to 100 (`z,100`; nothing when already 100) |
+| 8 | `+` zoom in | 660 | 32 | next higher level, `z,<percent>` (nothing at 500) |
+| 9 | `Small` segment | 696 | 52 | switch to Small (`x,480,336,last`); nothing if Small is active |
+| 10 | `Full` segment | 752 | 52 | switch to Full (`x,960,672,last`); nothing if Full is active |
+| 11 | `Normal`/`Video`/`Low` | 808 | 62 | video toggle: cycle normal -> video -> video-low -> normal, `v,<mode>` (see below) |
+| 12 | `Set` | 874 | 60 | open / close the settings panel (below, protocol v1.5) |
 
 There are no scroll buttons: the user scrolls with the arrow keys and page up / page down (which send `s` events), so the URL
 field got the room. The reload button shows a drawn icon (a circular arrow: a 270-degree arc of radius 8 around the button
 centre with an arrowhead, 2 px pen strokes, `draw_reload`), not the letter "R".
+
+## Settings panel (v1.5, `draw_menu` / `menu_click`)
+
+The **Set** button toggles a panel over the page area (420x228 at stage (270, 120), a drop edge, a dark title bar
+"Settings" and a red close **X**): rows of "<label>  <value>  -  +", exactly the zoom control's grammar.
+
+| row | label | value | `-` / `+` | sends |
+|---|---|---|---|---|
+| 1 | Colours | 32 / 128 / 256 | step the palette presets | `q,<colours>,<jpegQ>` |
+| 2 | Quality | 40 / 70 / 85 | step the JPEG quality presets | `q,<colours>,<jpegQ>` (both, every time: one event) |
+| 3 | Detail | Full / Small | step the scene-size presets (the same `x` path as the bar switch; see protocol.md "Quality settings" for why there is no 640 middle) | `x,W,H,last` |
+| 4 | Zoom | `<percent>%` | NONE: a readout only (the control lives in the bar and is not duplicated) | -- (redrawn by `menu_dirty` when the bar zoom changes) |
+
+Drawing and interaction rules: the panel is drawn ONLY when `menu_dirty` (a frame drawn underneath marks it dirty
+again); a press inside the panel rect is a menu action, never a `d`/`u` to the page (mouse_poll; the click hat's
+fallback applies it too when the poll missed the press); presses on the panel edge/outside it reach the page as
+usual. Closing (the X, or Set again) sends the standard `x,W,H,last` resync -- one full redraw, because the panel was
+stamped over the pen layer. Escape is NOT intercepted (it is forwarded to the page as a key). A quality change costs
+the server one full redraw when a lossy tier is active (protocol.md "Quality settings").
 
 Video toggle (`video_toggle`, docs/video-mode.md, protocol v1.4): a single button whose label is the CURRENT mode
 (`Normal` / `Video` / `Low`); the pill is filled dark (like the active switch segment, light text) while a lossy tier is

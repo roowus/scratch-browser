@@ -26,7 +26,7 @@ const MAE_LIMIT = 3; // mean abs error per channel (0..255) accepted in the page
 
 
 // ---- chrome bar geometry (keep in sync with btn_x / btn_w in scratch/browser/main.gs; docs/project-ui.md)
-const BTN = { back: [6, 32], fwd: [42, 32], reload: [78, 32], field: [116, 444], type: [568, 56], zout: [632, 32], zpct: [667, 56], zin: [726, 32], small: [770, 56], full: [826, 56], video: [890, 64] };
+const BTN = { back: [6, 32], fwd: [42, 32], reload: [78, 32], field: [116, 392], type: [512, 52], zout: [568, 32], zpct: [604, 52], zin: [660, 32], small: [696, 52], full: [752, 52], video: [808, 62], gear: [874, 60] };
 const cx = (name) => BTN[name][0] + BTN[name][1] / 2; // centre of a button, stage px
 const LOAD_Y = 42; // loading bar rows 42..45
 const px = (stage, x, y) => [...stage.data.subarray((y * STAGE_W + x) * 3, (y * STAGE_W + x) * 3 + 3)];
@@ -443,13 +443,14 @@ describe('with a server', () => {
 
   test('a press and release on the bar stay local, also when the pointer is dragged onto the page', async () => {
     server.cursor = server.events.length;
-    // the gap between the URL field and Type: the bar, but no button
-    await player.page.mouse.move(box.x + BTN.field[0] + BTN.field[1] + 4, box.y + 24);
+    // the gap between the zoom percent and zoom-in: the bar, but no button
+    const gapX = BTN.zpct[0] + BTN.zpct[1] + 2;
+    await player.page.mouse.move(box.x + gapX, box.y + 24);
     await player.page.mouse.down();
     await sleep(120);
     await player.page.mouse.up();
     await sleep(300);
-    await player.page.mouse.move(box.x + BTN.field[0] + BTN.field[1] + 4, box.y + 24);
+    await player.page.mouse.move(box.x + gapX, box.y + 24);
     await player.page.mouse.down();
     await sleep(100);
     await player.page.mouse.move(box.x + 500, box.y + 300, { steps: 10 });
@@ -1061,6 +1062,164 @@ describe('fallback', () => {
       assert.ok(dark > 500, `fallback text missing (${dark} dark pixels)`);
     } finally {
       await player.context.close();
+    }
+  });
+});
+
+describe('settings menu (v1.5: quality, detail, zoom readout)', () => {
+  let server;
+  let player;
+  let box;
+  // panel geometry, keep in sync with MENU_* in scratch/browser/main.gs
+  const MX = 270;
+  const MY = 120;
+  const MW = 420;
+  const rowY = (k) => MY + 48 + (k - 1) * 44; // rows are 36 high
+  const MINUS = [MX + 300 + 18, 0]; // filled in before()
+  const PLUS = [MX + 344 + 18, 0];
+  before(async () => {
+    server = new FakeServer();
+    await server.start();
+    player = await openPlayer(browser, sb3, server.port);
+    box = await player.canvas.boundingBox();
+    MINUS[1] = 18;
+    PLUS[1] = 18;
+  });
+  after(async () => {
+    await player?.context.close();
+    await server.stop();
+  });
+  const stage = () => readStage(player.canvas);
+  const clickAt = async (x, y) => {
+    await player.page.mouse.click(box.x + x, box.y + y);
+    await sleep(300);
+  };
+
+  test('the Set button opens the panel over the page area; a press on it never reaches the page', async () => {
+    await server.waitFor(() => server.acked >= 1, 30000, 'first frame');
+    await sleep(300);
+    await clickAt(cx('gear'), 24); // open
+    const s = await stage();
+    save('menu-open.png', s.png);
+    assert.ok(near(px(s, 480, MY + 20), C_ACTIVE), `the title bar is drawn: ${px(s, 480, MY + 20)}`);
+    assert.ok(px(s, MX + MW - 36 + 14, MY + 20)[0] > 140, 'the red close X pill is drawn');
+    // a press on a stepper is a menu action: the server sees the q event, never d/u
+    server.cursor = server.events.length;
+    await clickAt(MINUS[0], rowY(1) + 18); // Colours: 128 -> 32
+    const q = await server.nextEvent((e) => e.type === 'q', 8000);
+    assert.deepEqual(q.args, ['32', '70'], 'the whole quality setting is sent, colours AND jpeg q');
+    await sleep(300);
+    assert.equal(server.eventsSince(server.cursor, 'd', 'u').length, 0, 'no mouse events for a panel press');
+  });
+
+  test('the + / - steppers step the presets and the readouts follow', async () => {
+    const val = async (k) => region(await stage(), MX + 130, rowY(k), 130, 36);
+    const v0 = await val(1);
+    await clickAt(PLUS[0], rowY(1) + 18); // 32 -> 128
+    assert.deepEqual((await server.nextEvent((e) => e.type === 'q', 8000)).args, ['128', '70']);
+    const v1 = await val(1);
+    assert.ok(diffStats(v0, v1).mae > 1, 'the Colours readout changed');
+    await clickAt(PLUS[0], rowY(1) + 18); // 128 -> 256
+    assert.deepEqual((await server.nextEvent((e) => e.type === 'q', 8000)).args, ['256', '70']);
+    await clickAt(PLUS[0], rowY(1) + 18); // clamped at 256: no event
+    server.cursor = server.events.length;
+    await sleep(300);
+    assert.equal(server.eventsSince(server.cursor, 'q').length, 0, 'no q past the last preset');
+    await clickAt(MINUS[0], rowY(2) + 18); // JPEG 70 -> 40
+    assert.deepEqual((await server.nextEvent((e) => e.type === 'q', 8000)).args, ['256', '40']);
+  });
+
+  test('the Detail row steps scene sizes live through the same x path as the bar switch', async () => {
+    await clickAt(MINUS[0], rowY(3) + 18); // Full -> Small (480x336, k = 2); k = 1.5 was measured and rejected
+    const x = await server.nextEvent((e) => e.type === 'x', 8000);
+    assert.deepEqual(x.args.slice(0, 2), ['480', '336']);
+    await server.waitFor(() => server.sentFrames.at(-1).clear && server.viewport.W === 480, 10000, 'full frame at 480');
+    await server.waitFor(() => server.acked >= server.seq, 20000, 'ack');
+    await sleep(200);
+    await clickAt(MX + MW - 36 + 14, MY + 20); // close the panel (a full frame restores the page under it)
+    await server.waitFor(() => server.sentFrames.at(-1).clear, 10000, 'restoring full frame at 480');
+    await server.waitFor(() => server.acked >= server.seq, 20000, 'ack');
+    await sleep(300);
+    const s = await stage();
+    save('menu-detail-small.png', s.png);
+    // expected: the 480x336 scene scaled 2x with nearest neighbour (the small-mode comparison)
+    const small = makeScene(480, 336);
+    const exp = Buffer.alloc(960 * 672 * 3);
+    for (let y = 0; y < 672; y++) for (let x = 0; x < 960; x++) small.copy(exp, (y * 960 + x) * 3, ((y >> 1) * 480 + (x >> 1)) * 3, ((y >> 1) * 480 + (x >> 1)) * 3 + 3);
+    const st = diffStats(pageArea(s), exp);
+    console.log(`detail small (k=2): MAE ${st.mae.toFixed(3)}, bad ${st.badPct.toFixed(3)}%`);
+    assert.ok(st.mae < 6, `the 480x336 scene at k=2 draws correctly, MAE ${st.mae}`);
+    // back to Full: reopen the menu, step Detail up, close
+    await clickAt(cx('gear'), 24);
+    await sleep(300);
+    await clickAt(PLUS[0], rowY(3) + 18);
+    const x2 = await server.nextEvent((e) => e.type === 'x' && e.args[0] === '960', 8000);
+    assert.ok(x2);
+    await server.waitFor(() => server.sentFrames.at(-1).clear && server.viewport.W === 960, 10000, 'full frame at 960');
+    await server.waitFor(() => server.acked >= server.seq, 20000, 'ack');
+    await sleep(200);
+    await clickAt(MX + MW - 36 + 14, MY + 20); // close for the next test
+    await server.waitFor(() => server.sentFrames.at(-1).clear, 10000, 'restoring full frame at 960');
+    await server.waitFor(() => server.acked >= server.seq, 20000, 'ack');
+    await sleep(300);
+  });
+
+  test('the Zoom readout mirrors the bar zoom control without duplicating it', async () => {
+    await clickAt(cx('gear'), 24); // open the panel
+    await sleep(300);
+    server.cursor = server.events.length;
+    await clickAt(MINUS[0], rowY(4) + 18); // a press on the Zoom row (no steppers drawn): must do nothing
+    await sleep(300);
+    assert.equal(server.eventsSince(server.cursor, 'q', 'd', 'u').length, 0, 'the Zoom row is a readout only');
+    const val = async () => region(await stage(), MX + 130, rowY(4), 130, 36);
+    const v0 = await val();
+    await clickAt(cx('zin'), 24); // the BAR zoom + (the menu is still open)
+    await sleep(500);
+    assert.equal(server.eventsSince(server.cursor, 'z').length, 1, 'the bar control still works');
+    const v1 = await val();
+    assert.ok(diffStats(v0, v1).mae > 1, 'the menu readout followed the bar zoom (110%)');
+    await clickAt(MX + MW - 36 + 14, MY + 20); // close (so the next test starts from a closed panel)
+    await server.nextEvent((e) => e.type === 'x', 8000);
+    await sleep(500);
+    await clickAt(cx('zpct'), 24); // reset to 100 for the next tests
+    await sleep(300);
+  });
+
+  test('the X closes the panel and a full frame restores the page pixels under it', async () => {
+    await clickAt(cx('gear'), 24); // make sure it is open (also covers re-opening after the earlier tests)
+    await sleep(300);
+    await clickAt(MX + MW - 36 + 14, MY + 20); // the X
+    const x = await server.nextEvent((e) => e.type === 'x', 8000);
+    assert.deepEqual(x.args.slice(0, 2), ['960', '672'], 'closing asks for the page back (the standard resync)');
+    await server.waitFor(() => server.sentFrames.at(-1).clear, 10000, 'restoring full frame');
+    await server.waitFor(() => server.acked >= server.seq, 20000, 'ack');
+    await sleep(400);
+    const s = await stage();
+    save('menu-closed.png', s.png);
+    assert.ok(!near(px(s, 480, MY + 20), C_ACTIVE), 'the panel is gone');
+    const st = diffStats(pageArea(s), makeScene(960, 672));
+    assert.ok(st.mae < MAE_LIMIT, `the page is back under the panel, MAE ${st.mae}`);
+  });
+});
+
+describe('higher-resolution build (--stage 1280x960)', () => {
+  test('a 1280x960 stage build draws its 1280x912 scene pixel-perfect (one command, docs/project-ui.md)', async () => {
+    const big = buildBrowserProject({ out: path.join(OUT, 'browser-1280.sb3'), stage: '1280x960' });
+    const server = new FakeServer();
+    await server.start();
+    const player = await openPlayer(browser, big, server.port, { stageW: 1280, stageH: 960 });
+    try {
+      await server.waitFor(() => server.acked >= 1, 30000, 'first frame');
+      await sleep(400);
+      const stage = await readStage(player.canvas);
+      assert.equal(stage.W, 1280);
+      assert.equal(stage.H, 960);
+      const st = diffStats(pageArea(stage), makeScene(1280, 912));
+      console.log(`1280 build (k=1): MAE ${st.mae.toFixed(3)}, bad ${st.badPct.toFixed(3)}%`);
+      assert.ok(st.mae < MAE_LIMIT, `the 1280x912 scene draws correctly, MAE ${st.mae}`);
+    } finally {
+      await player.context.close();
+      await server.stop();
     }
   });
 });
