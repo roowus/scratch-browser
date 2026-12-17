@@ -35,19 +35,24 @@ services:
     cap_drop: ["ALL"]
     security_opt:
       - no-new-privileges:true
-    pids_limit: 256 # Chromium forks a process per renderer/session; 256 is far above real use
-    mem_limit: 3g # hard ceiling for ALL sessions together (each page heap is capped at 768 MiB by --js-flags)
+    pids_limit: 512 # Chromium forks a process per renderer/session; 512 covers several sessions plus their workers
+    mem_limit: 6g # hard ceiling for ALL sessions together (each page heap is capped at 768 MiB by --js-flags).
+    # Sized from a real incident: a heavy session pushed ~1.3 GB of pixel data through the container and filled a small
+    # /tmp, which killed Chromium inside and left new sessions with nothing to render (the project then sits on
+    # "waiting for the browser server"). Chromium writes its scratch there because LAUNCH_ARGS sets
+    # --disable-dev-shm-usage, so /tmp is the real budget: 3 GB for /tmp + 1 GB shm is comfortable for 2-3 sessions.
     cpus: "1.75" # leave a core for Caddy + the host
     ulimits:
       nofile: 4096
     # Read-only root filesystem: nothing can persist inside the container even if a page escapes the
     # renderer. The ONLY writable paths are /tmp (Chromium's user-data-dir, crashpad, scratch) and
     # shared memory; both are tmpfs and vanish with the container. Verified under rootless podman with
-    # `--read-only --tmpfs /tmp --shm-size=64m`: a session still renders (see docs/ship-it.md §0).
+    # `--read-only --tmpfs /tmp --shm-size=1g`: a session still renders (see docs/ship-it.md §0).
     read_only: true
     tmpfs:
-      - /tmp:size=512m,mode=1777 # Chromium scratch space (--disable-dev-shm-usage is in LAUNCH_ARGS)
-    shm_size: 64m # Chromium shared memory; use shm_size (not a /dev/shm tmpfs) — rootless podman's crun rejects the latter under --read-only
+      - /tmp:size=3g,mode=1777 # Chromium scratch space (--disable-dev-shm-usage is in LAUNCH_ARGS): this is the REAL budget,
+        # see the sizing note above mem_limit — a small /tmp here is what killed Chromium after a heavy session
+    shm_size: 1g # Chromium shared memory; use shm_size (not a /dev/shm tmpfs) — rootless podman's crun rejects the latter under --read-only
     environment: *app-env
     networks:
       - internal
