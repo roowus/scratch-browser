@@ -7,6 +7,7 @@ import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -20,6 +21,7 @@ const execFileP = promisify(execFile);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const require = createRequire(import.meta.url);
 const EXTENSION = require.resolve('../../scratch/audio/audio-extension.js');
+const ROOT = path.join(path.dirname(new URL(import.meta.url).pathname), '../..');
 
 // ----------------------------------------------------------------------------- framing
 
@@ -201,6 +203,63 @@ test('extension parseFrame accepts exactly the server framing', () => {
   assert.equal(extParse(new TextEncoder().encode('hello world, not a frame')), null);
 });
 
+// ------------------------------------------------------------- the self-trigger (the primary path)
+
+test('AudioWatcher: the au events in the project rolling list drive the connect/stop edges', () => {
+  const { AudioWatcher } = extensionModule;
+  const state = { ev: '' };
+  const acts = [];
+  const w = new AudioWatcher({ read: () => state.ev, act: (on, port) => acts.push([on, port]) });
+  assert.throws(() => new AudioWatcher({}));
+
+  // The list before any au event: nothing happens.
+  state.ev = '1,h,1,960,672,3,100¦2,a,4';
+  assert.equal(w.tick(), null);
+  assert.equal(w.on, false);
+
+  // au,1 with a port: ON, the port is kept for the extension's URL.
+  state.ev = `${state.ev}¦3,au,1,9092`;
+  assert.deepEqual(w.tick(), { on: true, port: 9092 });
+  assert.equal(acts.length, 1);
+  assert.deepEqual(acts[0], [true, 9092]);
+  // The SAME list again (the project re-writes it every frame): no new edge.
+  assert.equal(w.tick(), null);
+  assert.equal(acts.length, 1);
+
+  // A non-au event is ignored, but its id is consumed.
+  state.ev = `${state.ev}¦4,n,https://x.test`;
+  assert.equal(w.tick(), null);
+  assert.equal(w.lastId, 4);
+
+  // au,0: OFF (and the port is cleared).
+  state.ev = `${state.ev}¦5,au,0`;
+  assert.deepEqual(w.tick(), { on: false, port: null });
+  // au,1 with NO port: ON, port null (the extension then derives page origin, port + 1).
+  state.ev = `${state.ev}¦6,au,1`;
+  assert.deepEqual(w.tick(), { on: true, port: null });
+  // A port CHANGE while on is an edge too (the project can pass the real side-channel port late).
+  state.ev = `${state.ev}¦7,au,1,9093`;
+  assert.deepEqual(w.tick(), { on: true, port: 9093 });
+  // An invalid port parses to null (the fallback applies), not to garbage.
+  state.ev = `${state.ev}¦8,au,1,notaport`;
+  assert.deepEqual(w.tick(), { on: true, port: null });
+
+  // A project RESTART: the green flag restarts the ids at 1, so a list of smaller ids must be
+  // re-processed from scratch, not swallowed by the de-duplicator.
+  state.ev = '1,au,0';
+  assert.deepEqual(w.tick(), { on: false, port: null });
+});
+
+test('readEv reads the cloud variable from the VM (or nothing, harmlessly)', () => {
+  const { readEv } = extensionModule;
+  const stage = { lookupVariableByNameAndType: (name, type) => (name === '☁ ev' && type === '' ? { value: '1,au,1,9092' } : null) };
+  assert.equal(readEv({ runtime: { getTargetForStage: () => stage } }), '1,au,1,9092');
+  assert.equal(readEv({ runtime: { getTargetForStage: () => ({ lookupVariableByNameAndType: () => null }) } }), '');
+  assert.equal(readEv({ runtime: {} }), '');
+  assert.equal(readEv(null), '');
+  assert.equal(readEv({ runtime: { getTargetForStage: () => ({ lookupVariableByNameAndType: () => ({ value: 42 }) }) } }), '42');
+});
+
 // ----------------------------------------------------------------------------- end to end (needs Chromium)
 
 let fixtureServer;
@@ -229,12 +288,19 @@ function toneWav({ seconds = 1.5, freq = 440, rate = 44100 } = {}) {
   return buf;
 }
 
+let playerHtml = null; // the packaged player (built by the integration test below), served here
+
 before(async () => {
   // Fixture: a page whose <audio> element plays a generated tone (autoplay allowed by the launch flag).
   fixtureServer = http.createServer((req, res) => {
     if (req.url === '/tone.wav') {
       res.writeHead(200, { 'content-type': 'audio/wav' });
       res.end(toneWav());
+      return;
+    }
+    if (req.url === '/player.html' && playerHtml) {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(playerHtml);
       return;
     }
     res.writeHead(200, { 'content-type': 'text/html' });
@@ -322,4 +388,94 @@ test('end to end: a fixture page plays a tone and a WebSocket consumer receives 
   for (let i = 0; i < samples.length; i++) sumSquares += samples[i] * samples[i];
   const rms = Math.sqrt(sumSquares / samples.length) / 32768;
   assert.ok(rms > 0.05, `decoded audio is silent (rms ${rms.toFixed(4)})`);
+});
+
+// ------------------------------------------------------------------- self-trigger, end to end
+
+/**
+ * A minimal .sb3 with just the `☁ ev` cloud variable (and one blank costume). No goboscript needed:
+ * the point is the EXTENSION side, and the extension reads `☁ ev` through the VM.
+ */
+async function buildTinySb3(out) {
+  const requirePkg = createRequire(path.join(ROOT, 'tools/package/package.json'));
+  const JSZip = requirePkg('@turbowarp/jszip');
+  const zip = new JSZip();
+  const svg = fs.readFileSync(path.join(ROOT, 'scratch/bench/blank.svg'));
+  const hash = crypto.createHash('md5').update(svg).digest('hex');
+  zip.file(`${hash}.svg`, svg);
+  zip.file(
+    'project.json',
+    JSON.stringify({
+      targets: [{
+        isStage: true,
+        name: 'Stage',
+        variables: { ev: ['☁ ev', '', true] }, // the rolling event list (cloud)
+        lists: {}, broadcasts: {}, blocks: {}, comments: {}, currentCostume: 0,
+        costumes: [{ name: 'blank', assetId: hash, md5ext: `${hash}.svg`, dataFormat: 'svg', rotationCenterX: 0, rotationCenterY: 0 }],
+        sounds: [], volume: 100, layerOrder: 0, tempo: 60, videoTransparency: 50, videoState: 'on', textToSpeechLanguage: null,
+      }],
+      monitors: [],
+      extensions: [],
+      meta: { semver: '3.0.0', vm: '0.2.0', agent: 'audio watcher test' },
+    }),
+  );
+  fs.writeFileSync(out, await zip.generateAsync({ type: 'nodebuffer' }));
+}
+
+test('self-trigger end to end: packaging with --extension, setting the cloud variable in the player makes the extension connect and receive chunks', { timeout: 120_000 }, async (t) => {
+  if (launchError) return t.skip(`Chromium cannot launch: ${String(launchError.message).split('\n')[0]}`);
+
+  // 1. Package the tiny project WITH the audio extension (the tools/package --extension path).
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-audio-ext-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const sb3 = path.join(dir, 'tiny.sb3');
+  const html = path.join(dir, 'player.html');
+  await buildTinySb3(sb3);
+  await execFileP(
+    process.execPath,
+    ['tools/package/package.mjs', '--sb3', sb3, '--out', html, '--cloud', 'ws://127.0.0.1:1', '--width', '480', '--height', '360', '--extension', EXTENSION],
+    { cwd: ROOT, maxBuffer: 1 << 24 },
+  );
+  playerHtml = fs.readFileSync(html, 'utf8');
+
+  // 2. A capture session whose audio the extension should hear (the fixture page plays the tone).
+  const session = new BrowserSession({ browser, allowPrivateNetworks: true, stealth: false });
+  t.after(() => session.close().catch(() => {}));
+  await session.start({ W: 160, H: 120 });
+  const attach = await attachAudioCapture({ session, sessionId: 'ext-selftrigger', hub: audioServer.hub });
+  t.after(() => attach.stop());
+  await session.navigate(url('/'));
+
+  // 3. Load the packaged player and wait for the extension to register itself.
+  const player = await browser.newPage();
+  t.after(() => player.close().catch(() => {}));
+  await player.goto(url('/player.html'), { waitUntil: 'load', timeout: 60_000 });
+  await player.waitForFunction('window.vm && window.__sbAudioExtensionLoaded === true', null, { timeout: 30_000 });
+
+  // Sanity: before the event, the extension must NOT be connected.
+  const before = await player.evaluate('window.__sbAudioStats');
+  assert.equal(before.chunks, 0, 'no chunks before the au event');
+
+  // 4. The PROJECT side (what goboscript would do): put the audio event on the rolling list. The
+  // extension polls the VM's cloud variable directly -- no cloud server, no block call involved.
+  await player.evaluate(`window.vm.runtime.getTargetForStage().lookupVariableByNameAndType('☁ ev', '').value = '1,h,1,960,672,3,100¦2,au,1,${audioServer.port}'`);
+
+  // 5. The extension must connect to the side channel and decode+schedule the arriving chunks.
+  const stats = await (async () => {
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      const s = await player.evaluate('window.__sbAudioStats');
+      if (s.chunks >= 3 && s.scheduled >= 1) return s;
+      if (Date.now() > deadline) return s;
+      await sleep(300);
+    }
+  })();
+  assert.equal(stats.ws, 1, `the extension's WebSocket must be OPEN (stats: ${JSON.stringify(stats)})`);
+  assert.ok(stats.chunks >= 3, `expected the extension to receive audio chunks (stats: ${JSON.stringify(stats)})`);
+  assert.ok(stats.scheduled >= 1, `expected decoded chunks on the audio clock (stats: ${JSON.stringify(stats)})`);
+  assert.equal(stats.decodeFailures, 0, `decode must succeed (stats: ${JSON.stringify(stats)})`);
+
+  // 6. au,0 disconnects it again.
+  await player.evaluate("window.vm.runtime.getTargetForStage().lookupVariableByNameAndType('☁ ev', '').value = '3,au,0'");
+  await player.waitForFunction('window.__sbAudioStats.ws === 0', null, { timeout: 5_000 });
 });

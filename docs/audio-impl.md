@@ -34,6 +34,69 @@ one-user deployment); `/audio?session=<id>` selects a specific one, and an unkno
 (repeatable; embeds the JS as a data: URL in the sb3's `extensionURLs`, which the packaged player
 loads unsandboxed — verified: the extension registers in the generated player with no page errors).
 
+## Self-trigger protocol (proposed rows for `docs/protocol.md` — the extension now needs NO block calls)
+
+**The problem:** goboscript CANNOT emit calls to extension blocks (verified: `error: unrecognized
+procedure` for any extension opcode — the same finding the clipboard extension hit,
+`docs/clipboard.md`). So a project could never start audio by running `connect audio`: the blocks
+were dead on arrival. **The fix (the clipboard pattern):** the extension is SELF-TRIGGERING — it
+watches the project's own upstream event list `☁ ev` through the VM (the same variable the server
+reads; `lookupVariableByNameAndType`, ~120 ms poll) and reacts to the audio events below. The
+project side needs ZERO extension calls: it just puts an event on its existing rolling list.
+
+### New upstream event: `au`
+
+| type | args | meaning |
+|---|---|---|
+| `au` | `on` (`,` `port`)? | audio ON/OFF for the PLAYER. `on` = `1` (the user turned the player's sound on) or `0` (off). The extension opens/closes its own WebSocket to the audio side channel when this state changes. Optional `port` = the audio side channel's TCP port (normally the cloud server's port + 1); passing it removes the "port+1" guess (behind a proxy the side channel may not be port+1). Missing/invalid port: the extension derives it from the page origin (port + 1), the old `connect audio` rule. |
+
+Add to `EVENT_TYPES` in `server/src/events.js` (NOT done here — `server/src` is owned by another
+agent; the server treats `au` as an unknown event today, which is harmless: it is logged and
+ignored, and the extension does not need the server to understand it):
+
+```js
+au: [
+  { name: 'on', kind: INT, min: 0, max: 1 },
+  { name: 'port', kind: INT, min: 1, max: 65535, optional: true },
+],
+```
+
+NOTES. A bare `a` was rejected for this on purpose: `a` is the ack event (`a,<seq>`), and `a,1,9092`
+would parse as an ack whose seq is not a number — silently dropped by the validator, and a future
+arity change of `a` would make it a real (wrong) ack. `au` is unambiguous. The event carries no
+state the server needs; it exists so the EXTENSION can hear the user's toggle. Like every event it
+travels in the rolling list (ids are one global sequence, `¦`-separated); the extension keeps the
+highest id it processed and detects a project restart (ids going back to 1 after the green flag) and
+re-processes the list, so the LAST `au` state in the list is the truth — a reloaded player resumes
+the user's audio choice. The extension re-asserts the stage variable `audio_ext = 1` on every poll
+(the `clip_ext` pattern, `docs/clipboard.md` §3) so a project can tell "extension loaded" from
+"audio simply absent".
+
+### Project patch (one paragraph, for the owning agent of `scratch/browser/*`)
+
+Add an Audio/Sound toggle to the bar (or a setting) whose two states send `au,1` / `au,0` exactly
+like the Video toggle sends `v,<mode>`: append `<next-id>,au,1[,<server-port+1>]` (or
+`<next-id>,au,0`) to the rolling event list in `main.gs` and write the list — nothing else changes,
+no extension block is ever called, and the server ignores the event harmlessly until it learns the
+type. Initialise `audio_ext` to 0 on the green flag (the extension keeps it at 1 while loaded) and
+hysteresis the toggle like the Video one. While `audio_ext = 0` (extension absent — e.g. the player
+was packaged without `--extension`), the button can be hidden or shown disabled: audio cannot work
+without it.
+
+### The blocks stay, but are the SECONDARY path
+
+`connect audio [URL]` / `stop audio` keep working (manual use in the editor, any future
+toolchain that learns extension opcodes, and tests). The watcher connects on the `au` edges; when
+the socket DIES while `au,1` is in force it reconnects by itself (rate limited to one attempt per
+second), which also fixes the old limitation that a browser relaunch killed audio until the project
+ran `connect audio` again. `window.__sbAudioStats` mirrors the state (`{on, ws, chunks, scheduled,
+dropped, decodeFailures, reconnects}`) for debugging and tests. One consequence: the watcher's
+connect happens WITHOUT a user gesture, so the `AudioContext` may start suspended in players that
+do not allow autoplay — the packaged player is launched with autoplay allowed (the packager default
+plus the fixture flag in tests), and a later real click/gesture resumes it (`context()` retries
+`resume()` on every chunk); the blocks remain the gesture-backed fallback.
+
+
 ## The capture approach, and why
 
 Chromium/CDP has no "give me the tab audio" primitive. Options considered
@@ -57,14 +120,18 @@ idempotent and buffers chunks in an in-page outbox the poller pulls — proven i
 stealth browser). Cost: the first ~1 s of audio after a navigation can be missed, and latency is
 up to ~250 ms higher than the binding path.
 
-### Media playback in the stealth browser (measured, pre-existing, outside this slice)
+### Media playback in the stealth browser (SETTLED: it plays)
 
-In the shared stealth browser on this machine, media playback itself never starts: a
-`play()` promise stays PENDING forever — no autoplay rejection, even after a real (Playwright)
-click on the element — so there is no audio to capture there yet. Capture was verified end to end
-on the stock Playwright chromium, with AND without `--mute-audio` (muted OUTPUT does not stop
-in-page capture: the samples flow through the WebAudio graph, the output is just silent). When the
-stealth browser plays media, capture will work as is; fixing playback there belongs to session.js.
+An earlier report said a `play()` promise stayed PENDING forever in the shared stealth browser — no
+autoplay rejection, even after a real (Playwright) click — and later work could not reproduce it.
+Settled on 2026-12-16 with `tools/audio/stealth-media-probe.mjs` (a real `BrowserSession`, stealth
+on, the PRODUCTION launch args including `--mute-audio`, a fixture `<audio controls>` page, a click
+through the session's own click path): a bare `page.evaluate(() => el.play())` with NO gesture
+RESOLVES, the element is `paused = false`, and `currentTime` advances (verdict `PLAYS`). So the
+pends-forever finding is OBSOLETE on the current patchright / Chromium 160 build: the stealth
+session plays media, and in-page capture applies there unchanged. (Muted OUTPUT was never a
+blocker: the samples flow through the WebAudio graph, the output is just silent.) Capture had
+already been verified end to end on the stock Playwright chromium with and without `--mute-audio`.
 
 ## Chunk framing and the webm subtlety
 
@@ -91,13 +158,22 @@ counting locally as `chunks dropped`.
 
 - framing round trip + malformed rejection; `DropPolicy` decisions; hub routing (session select,
   default route, unknown session refused, header resend to late consumers, per-consumer drops);
-- the extension's pure parts (`Scheduler` gapless chain + drift correction, its own `parseFrame`)
-  run in Node by requiring `scratch/audio/audio-extension.js` directly;
+- the extension's pure parts (`Scheduler` gapless chain + drift correction, its own `parseFrame`,
+  the self-trigger: `AudioWatcher` on a fake `☁ ev` source — edges, no-port / bad-port fallbacks,
+  the project-restart id reset — and `readEv` on a fake VM) run in Node by requiring
+  `scratch/audio/audio-extension.js` directly;
 - end to end against a real headless Chromium (launched by the test without `--mute-audio` and
   with `--autoplay-policy=no-user-gesture-required`): a fixture page plays a generated 440 Hz WAV
   in an `<audio>` element; a Node WebSocket consumer receives the framed chunks and ffmpeg decodes
   the last chunk to PCM with RMS > 0.05 (measured ~0.31). Skips if Chromium cannot launch or
-  ffmpeg is absent (ffmpeg is only a test oracle; the extension itself decodes with WebAudio).
+  ffmpeg is absent (ffmpeg is only a test oracle; the extension itself decodes with WebAudio);
+- the self-trigger end to end (`tools/audio/stealth-media-probe.mjs` covers the server side): a
+  minimal hand-built sb3 carrying only the `☁ ev` cloud variable is packaged with
+  `tools/package --extension` into the real player, loaded in headless Chromium against the audio
+  side channel on an ephemeral port; the TEST plays the project's part (writes `2,au,1,<port>`
+  into the VM's cloud variable — exactly what the goboscript patch will do) and asserts
+  `window.__sbAudioStats`: the extension's WebSocket OPENS, chunks arrive and are decoded+scheduled
+  with zero decode failures, and `au,0` closes the socket again.
 
 ## What this does NOT capture (known limits)
 
@@ -110,8 +186,8 @@ counting locally as `chunks dropped`.
 - **Latency**: ~200-300 ms one way (recorder timeslice + cluster framing + network). Fine for
   watching; audible on interactive audio.
 - One audio stream per browser session; if the browser session is relaunched (crash), the
-  extension's WebSocket is closed and playback resumes only when the project runs `connect audio`
-  again.
+  extension's WebSocket is closed; the watcher reconnects it automatically (<= 1/s) while `au,1` is
+  in force (this used to require the project to run `connect audio` again).
 - `--mute-audio` in the production launch args (session.js) is NOT a problem (verified: muted
-  output does not stop the in-page WebAudio graph); the blocker under stealth is media playback
-  itself, see above.
+  output does not stop the in-page WebAudio graph), and media playback in the stealth browser now
+  works (measured, above) — audio capture applies to stealth sessions as is.

@@ -25,6 +25,18 @@
 //   (reporter) is playing    connected and chunks are arriving
 //   (reporter) chunks dropped   chunks the server skipped because WE lagged (plus local decode skips)
 //
+// SELF-TRIGGER (the primary path; the blocks are for MANUAL use in the editor). Goboscript CANNOT
+// emit calls to extension blocks ("unrecognized procedure" -- the same finding as the clipboard
+// extension), so a project could never start audio by calling `connect audio`. Instead the
+// extension watches the project's own upstream event list `☁ ev` through the VM and reacts to the
+// proposed audio events `au,1[,port]` (on) / `au,0` (off) -- see docs/audio-impl.md, "Self-trigger
+// protocol (proposed)". It polls ~120 ms (AudioWatcher: pure, unit-tested in Node), keeps the
+// highest event id it processed (the project restarts ids at 1 on the green flag, which it
+// detects), connects/disconnects on the state edges, re-connects by itself when the socket dies
+// (rate limited to 1/s), and re-asserts the stage variable `audio_ext = 1` every poll so the
+// project knows the extension is loaded. The project therefore needs ZERO extension calls.
+// window.__sbAudioStats mirrors the connection state for debugging / tests.
+//
 // Limitations (docs/audio-impl.md): only audio that goes through HTMLMediaElement (audio/video
 // elements) is captured server-side; WebAudio-only games are silent.
 
@@ -91,6 +103,80 @@
     return { seq: ctrl.s, ts: ctrl.t, header: ctrl.h === 1, chunk: b.slice(2 + n) };
   }
 
+  // ----------------------------------------------------------------- self-trigger (the primary path)
+
+  const EV_SEPARATOR = '¦'; // U+00A6, the rolling-list separator of docs/protocol.md "Upstream events"
+
+  /**
+   * Pure watcher for the audio events in the project's `☁ ev` rolling list. `read()` supplies the
+   * current list ("id,type,args¦..."), `act(on, port)` is called on every audio state EDGE (on:
+   * boolean, port: number|null -- absent/invalid port means "derive it from the page origin").
+   * Stateless about the VM, so it is unit-tested in Node with a fake. Keeps the highest event id
+   * it processed; a list whose ids went BACKWARDS (the project restarts ids at 1 on the green
+   * flag) is treated as a restart and re-processed from scratch.
+   */
+  class AudioWatcher {
+    constructor({ read, act } = {}) {
+      if (typeof read !== 'function' || typeof act !== 'function') throw new Error('AudioWatcher needs read() and act()');
+      this.read = read;
+      this.act = act;
+      this.lastId = 0;
+      this.on = false;
+      this.port = null;
+    }
+
+    tick() {
+      let v;
+      try {
+        v = String(this.read() ?? '');
+      } catch {
+        return null;
+      }
+      if (!v) return null;
+      // A project restart ships a list of NEW small ids: start over so its `au` is seen again.
+      let maxId = 0;
+      for (const raw of v.split(EV_SEPARATOR)) {
+        const id = Number(raw.slice(0, Math.max(raw.indexOf(','), 0)));
+        if (Number.isSafeInteger(id) && id > maxId) maxId = id;
+      }
+      if (maxId > 0 && maxId < this.lastId) this.lastId = 0;
+      let applied = null;
+      for (const raw of v.split(EV_SEPARATOR)) {
+        const c1 = raw.indexOf(',');
+        if (c1 < 0) continue;
+        const id = Number(raw.slice(0, c1));
+        if (!Number.isSafeInteger(id) || id <= this.lastId) continue;
+        this.lastId = id;
+        const rest = raw.slice(c1 + 1);
+        const c2 = rest.indexOf(',');
+        const type = c2 < 0 ? rest : rest.slice(0, c2);
+        if (type !== 'au') continue;
+        const args = c2 < 0 ? [] : rest.slice(c2 + 1).split(',');
+        const on = args[0] === '1';
+        const portRaw = Number(args[1]);
+        const port = Number.isSafeInteger(portRaw) && portRaw >= 1 && portRaw <= 65535 ? portRaw : null;
+        if (on !== this.on || (on && port !== this.port)) {
+          this.on = on;
+          this.port = on ? port : null;
+          applied = { on: this.on, port: this.port };
+        }
+      }
+      if (applied) this.act(applied.on, applied.port);
+      return applied;
+    }
+  }
+
+  /** Read the cloud variable `☁ ev` from the stage, or '' when it is not there (no vm / old project). */
+  function readEv(vm) {
+    try {
+      const stage = vm?.runtime?.getTargetForStage?.();
+      const v = stage?.lookupVariableByNameAndType?.('☁ ev', '');
+      return v ? String(v.value ?? '') : '';
+    } catch {
+      return '';
+    }
+  }
+
   class BrowserAudio {
     constructor() {
       this.ws = null;
@@ -102,6 +188,15 @@
       this.lastChunkAt = 0;
       this.dropped = 0;
       this.decodeFailures = 0;
+      // Self-trigger state (see the header): the VM to read `☁ ev` from, the watcher, its poll
+      // timer, and cumulative counters mirrored to window.__sbAudioStats for debugging / tests.
+      this.vm = null;
+      this.watcher = null;
+      this.timer = null;
+      this.lastConnectAt = 0;
+      this.chunks = 0; // frames received, cumulative (never reset by a reconnect)
+      this.scheduled = 0; // buffers pushed into the scheduler, cumulative
+      this.reconnects = 0;
     }
 
     getInfo() {
@@ -143,6 +238,23 @@
         return u.toString();
       } catch {
         return 'ws://127.0.0.1:9081/audio';
+      }
+    }
+
+    /** ws URL for an EXPLICIT side-channel port (from the `au` event): this page's origin, that port. */
+    urlForPort(port) {
+      const p = Number(port);
+      if (!Number.isSafeInteger(p) || p < 1 || p > 65535) return this.defaultUrl();
+      try {
+        const u = new URL(window.location.href);
+        if (u.protocol === 'file:') return `ws://127.0.0.1:${p}/audio`;
+        u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
+        u.port = String(p);
+        u.pathname = '/audio';
+        u.search = '';
+        return u.toString();
+      } catch {
+        return `ws://127.0.0.1:${p}/audio`;
       }
     }
 
@@ -197,6 +309,8 @@
     onFrame(data) {
       const frame = parseFrame(data);
       if (!frame || !frame.chunk.length) return;
+      this.chunks++;
+      this.pushStats();
       if (frame.seq < 0) {
         // Server resends the stored webm header to a consumer that joined mid-stream (seq -1):
         // keep it for decoding only, do not play it (its samples are already in the past).
@@ -213,6 +327,8 @@
       this.context().decodeAudioData(blob.buffer).then(
         (buf) => {
           if (!this.scheduler || !buf.length) return;
+          this.scheduled++;
+          this.pushStats();
           this.scheduler.push(buf);
         },
         () => this.decodeFailures++,
@@ -251,6 +367,73 @@
         this.ctx = null;
         this.gain = null;
       }
+      this.pushStats();
+    }
+
+    // -------------------------------------------------------------- self-trigger (see the header)
+    /**
+     * Poll `☁ ev` for the audio events and keep the connection alive. Called once on register
+     * (primary path: the project needs ZERO extension calls -- goboscript cannot emit them).
+     */
+    start(vm) {
+      if (this.timer) return;
+      this.vm = vm ?? this.vm ?? (typeof Scratch !== 'undefined' ? Scratch.vm : null);
+      this.watcher = new AudioWatcher({
+        read: () => readEv(this.vm),
+        act: (on, port) => this.auto(on, port),
+      });
+      this.timer = setInterval(() => this.beat(), 120);
+      this.beat();
+    }
+
+    /** One watcher poll: apply the `au` state, resurrect a dead socket, keep `audio_ext` at 1. */
+    beat() {
+      // Re-assert the presence flag every poll: goboscript initialises variables on the green flag,
+      // so the extension keeps `audio_ext` at 1 while it is loaded (the clipboard pattern).
+      try {
+        const stage = this.vm?.runtime?.getTargetForStage?.();
+        const v = stage?.lookupVariableByNameAndType?.('audio_ext', '');
+        if (v) v.value = 1;
+      } catch {
+        /* no vm / no variable: fine */
+      }
+      this.watcher.tick();
+      this.reconnectIfDead();
+      this.pushStats();
+    }
+
+    /** The watcher's action: the audio state edge. */
+    auto(on, port) {
+      this.lastConnectAt = Date.now();
+      if (on) this.connect({ URL: this.urlForPort(port) });
+      else this.stop();
+    }
+
+    /** The watcher only fires on edges: if the socket DIED while on, reconnect (at most 1/s). */
+    reconnectIfDead() {
+      if (!this.watcher || !this.watcher.on) return;
+      const open = this.ws && this.ws.readyState === 1;
+      if (open || Date.now() - this.lastConnectAt < 1000) return;
+      this.reconnects++;
+      this.auto(true, this.watcher.port);
+    }
+
+    /** Mirror the connection state to window.__sbAudioStats (debugging / tests). */
+    pushStats() {
+      try {
+        window.__sbAudioStats = {
+          on: !!(this.watcher && this.watcher.on),
+          ws: this.ws ? this.ws.readyState : 0,
+          url: this.ws ? this.ws.url ?? '' : '',
+          chunks: this.chunks,
+          scheduled: this.scheduled,
+          dropped: this.dropped,
+          decodeFailures: this.decodeFailures,
+          reconnects: this.reconnects,
+        };
+      } catch {
+        /* no window (never in the browser): ignore */
+      }
     }
   }
 
@@ -269,13 +452,14 @@
   if (Scratch && Scratch.extensions && Scratch.extensions.unsandboxed) {
     const ext = new BrowserAudio();
     Scratch.extensions.register(ext);
+    ext.start(Scratch.vm); // the self-trigger: watch `☁ ev` (the primary path), keep `audio_ext` = 1
     try {
       window.__sbAudioExtensionLoaded = true; // probe for the packaging checks / debugging
     } catch {
       /* ignore */
     }
   } else if (typeof module === 'object' && module && typeof module.exports !== 'undefined') {
-    module.exports = { Scheduler, parseFrame };
+    module.exports = { Scheduler, parseFrame, AudioWatcher, readEv, EV_SEPARATOR };
   } else {
     throw new Error('scratch-browser-audio must run unsandboxed');
   }
