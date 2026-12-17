@@ -159,6 +159,11 @@ var detail_manual = 0;              # 1 once the user picked a Detail size by ha
 list menu_label = ["Colours", "Quality", "Detail", "Zoom"];
 var menu_open = 0;          # 1 while the settings panel is up
 var menu_dirty = 0;         # the panel is redrawn only when this is set (like the chrome bar)
+var menu_mx0 = 0;           # the panel's rectangle in SCENE px (clip window while the menu is open)
+var menu_mx1 = 0;
+var menu_my0 = 0;
+var menu_my1 = 0;
+var run_w = 0;              # the clipped width of the run currently being drawn
 var menu_in = 0;            # result of menu_hit
 var mry = 0;                # y of the menu row being drawn / hit-tested
 # mouse polling (mouse_poll)
@@ -268,32 +273,36 @@ proc fill x, y, w, h, color {
 # draws one stroke as tall as the shape, so a tall panel gets semicircular ends). Drawn as three horizontal bands with
 # the corner rows inset by the bevel size r; every endpoint is inset by half its own pen size so the round caps do not
 # bulge past the shape. r = 0 or a small shape falls back to the plain fill.
-proc fill_bevel x, y, w, h, color, r {
-    # Rectangle with BEVELED corners (user feedback: the settings panel must not look like a pill/cylinder). The pen has
-    # ROUND caps, so any stroke as tall as the shape ends in semicircles; instead the shape is built from thin horizontal
-    # bands (6 px), each inset by its chamfer amount: the top and bottom bands are pulled in by up to r. Bands are drawn
-    # top to bottom; the last one is clipped to what is left of h. A tiny shape or r = 0 is one plain band.
+proc fill_bevel x, y, w, h, color, r, roundbottom {
+    # Rectangle with ROUNDED corners (user feedback: uniform rounding on all four corners, no drop shadow, a drawn
+    # border instead). Built from thin horizontal bands (4 px): each band is inset by the CIRCULAR corner amount
+    # inset = r - sqrt(r^2 - d^2) where d is the band's distance from the band's nearest rounded edge — so the corners
+    # are quarter-circles, not straight chamfers. `roundbottom = 0` rounds only the top (the panel's title strip).
+    # A tiny shape or r = 0 is one plain band.
     set_pen_color $color;
     pen_up;
-    local bh = 6;
+    local bh = 4;
     local rows = floor(($h - 1) / bh) + 1;
     local i = 0;
     local top = 0;
     local size = 0;
     local inset = 0;
+    local dtop = 0;
+    local dbot = 0;
     repeat rows {
         top = $y + i * bh;
         size = bh;
         if top + size > $y + $h {
             size = $y + $h - top;
         }
-        inset = $r - i * bh;                 # the top chamfer
-        local frombottom = $y + $h - top - size;   # this band's distance from the bottom edge
-        if $r - frombottom < inset {
-            inset = $r - frombottom;         # the bottom chamfer (symmetric)
+        dtop = top - $y;                    # distance from the top edge
+        dbot = $y + $h - top - size;        # distance from the bottom edge
+        inset = 0;
+        if dtop < $r {
+            inset = $r - sqrt($r * $r - ($r - dtop) * ($r - dtop));
         }
-        if inset < 0 {
-            inset = 0;
+        if $roundbottom == 1 and dbot < $r {
+            inset = $r - sqrt($r * $r - ($r - dbot) * ($r - dbot));
         }
         set_pen_size size;
         goto $x + inset + size / 2 - STAGE_W / 2, STAGE_H / 2 - top - size / 2;
@@ -640,6 +649,11 @@ proc draw_frame {
             cnt = fdata[i + 12] * 10000 + fdata[i + 13] * 1000 + fdata[i + 14] * 100 + fdata[i + 15] * 10 + fdata[i + 16];
             i += 17;
             r = gh / 2;
+            # the settings panel in scene px (for clipping while it is open): stage px / k, page-area y (minus the bar)
+            menu_mx0 = floor(MENU_X / kk);
+            menu_mx1 = ceil((MENU_X + MENU_W) / kk);
+            menu_my0 = floor((MENU_Y - BAR) / kk);
+            menu_my1 = ceil((MENU_Y + MENU_H - BAR) / kk);
             # per-group constants hoisted out of the per-run loop
             gy0 = ytop - (r - OY) * kk;
             gx0 = (r + OX) * kk - STAGE_W / 2;
@@ -652,14 +666,40 @@ proc draw_frame {
                 w = fdata[i + 8] * 1000 + fdata[i + 9] * 100 + fdata[i + 10] * 10 + fdata[i + 11];
                 i += 12;
                 cy = gy0 - y * kk;
-                goto x * kk + gx0, cy;
-                pen_down;
-                # A run exactly as wide as it is tall (84-89% of runs on text pages are 1 px wide) is just the dot drawn by
-                # pen_down: skip the second pen instance. Same pixels, ~40% fewer strokes (docs/research-3d-game.md).
-                if w != gh {
-                    goto (x + w) * kk + gx1, cy;
+                # While the settings panel is open the covered runs are NOT drawn at all (user request: don't even attempt
+                # to draw under the panel). A run straddling a panel edge is drawn clipped to its visible part(s). When the
+                # panel closes, menu_close asks for a full frame (the pixels under it are stale by then).
+                if menu_open == 1 and y >= menu_my0 and y < menu_my1 and x < menu_mx1 and x + w > menu_mx0 {
+                    # the left part (up to the panel)
+                    if x < menu_mx0 {
+                        run_w = menu_mx0 - x;
+                        goto x * kk + gx0, cy;
+                        pen_down;
+                        if run_w != gh {
+                            goto (x + run_w) * kk + gx1, cy;
+                        }
+                        pen_up;
+                    }
+                    # the right part (after the panel)
+                    if x + w > menu_mx1 {
+                        run_w = x + w - menu_mx1;
+                        goto menu_mx1 * kk + gx0, cy;
+                        pen_down;
+                        if run_w != gh {
+                            goto (menu_mx1 + run_w) * kk + gx1, cy;
+                        }
+                        pen_up;
+                    }
+                } else {
+                    goto x * kk + gx0, cy;
+                    pen_down;
+                    # A run exactly as wide as it is tall (84-89% of runs on text pages are 1 px wide) is just the dot drawn by
+                    # pen_down: skip the second pen instance. Same pixels, ~40% fewer strokes (docs/research-3d-game.md).
+                    if w != gh {
+                        goto (x + w) * kk + gx1, cy;
+                    }
+                    pen_up;
                 }
-                pen_up;
             }
         }
     }
@@ -1016,9 +1056,10 @@ proc menu_draw_row k {
 
 proc draw_menu {
     menu_dirty = 0;
-    fill_bevel MENU_X + 6, MENU_Y + 6, MENU_W, MENU_H, 0x202020, 10;      # a drop edge so the panel reads over any page
-    fill_bevel MENU_X, MENU_Y, MENU_W, MENU_H, C_FIELD, 10;
-    fill_bevel MENU_X, MENU_Y, MENU_W, 40, C_ACTIVE, 10;
+    # a 2 px border all around (a slightly larger dark rounded rect UNDER the panel) instead of a drop shadow
+    fill_bevel MENU_X - 3, MENU_Y - 3, MENU_W + 6, MENU_H + 6, 0x202020, 12, 1;
+    fill_bevel MENU_X, MENU_Y, MENU_W, MENU_H, C_FIELD, 10, 1;
+    fill_bevel MENU_X, MENU_Y, MENU_W, 40, C_ACTIVE, 10, 0;
     text MENU_X + (MENU_W - length "Settings" * 8) / 2, MENU_Y + 12, "Settings", 1, 20, 1;
     fill MENU_X + MENU_W - 36, MENU_Y + 6, MENU_XBTN, MENU_XBTN, C_XCLOSE;
     text MENU_X + MENU_W - 36 + 10, MENU_Y + 12, "X", 1, 4, 1;
