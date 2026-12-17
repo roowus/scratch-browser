@@ -45,6 +45,16 @@ export const EVENT_TYPES = {
     { name: 'x', kind: INT, min: -9999, max: 9999 },
     { name: 'y', kind: INT, min: -9999, max: 9999 },
   ],
+  // mouse button down / up at a page position (scene px). With `m` moves in between these make drags work: text selection,
+  // sliders, scrollbars, drag and drop, canvas games. A plain click is just d then u at the same spot.
+  d: [
+    { name: 'x', kind: INT, min: -9999, max: 9999 },
+    { name: 'y', kind: INT, min: -9999, max: 9999 },
+  ],
+  u: [
+    { name: 'x', kind: INT, min: -9999, max: 9999 },
+    { name: 'y', kind: INT, min: -9999, max: 9999 },
+  ],
   k: [{ name: 'key', kind: STR }],
   t: [{ name: 'text', kind: STR }],
   b: [],

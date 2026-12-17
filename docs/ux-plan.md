@@ -35,3 +35,18 @@ Model (verified by the prototype agent, docs/view-model.md when it lands): scene
 scene size; r = BW / W; CDP Emulation.setDeviceMetricsOverride width=BW/Z, height=BH/Z, deviceScaleFactor=Z/r; click scene px (sx,sy)
 -> CSS px (sx*r/Z, sy*r/Z). Project: zoom buttons (-, level, +, reset) in the chrome bar and a `z,<percent>` upstream event; the
 `x,W,H` event keeps meaning "scene size" so the project's Small/Full code does not change, only the server's interpretation.
+
+## 5. Click and drag (user report)
+The project only sends `c,x,y` (a finished click), so nothing that needs the button held can work: text selection, sliders,
+scrollbars, drag and drop, canvas apps and games.
+- Events: `d,x,y` (button down), `m,x,y` (moved; already in the parser, shared with hover), `u,x,y` (button up). Parser + tests done.
+- Project: poll `mouse_down()` every frame in the main loop (edge-detect press and release); send `d` on press, `m` while held and
+  moved >= 2 px (rate limited ~every 60 ms, only the last position matters), `u` on release. A short click with no movement may
+  still be sent as `c` to keep the old path, but then `d` must not also be sent: decide one path (prefer d/u for everything).
+  The click on the chrome bar is handled by the project itself and never sent.
+- Server: `session.mouseDown/mouseMove/mouseUp`. Safety: a `d` while a button is already down releases first; auto-release after
+  ~5 s without events (a lost `u` must never leave the button stuck); `mouse.move(..., {steps})` to interpolate long jumps so page
+  drag handlers see continuous motion; two `d` within ~400 ms and ~4 px => clickCount 2 so real double clicks work. Mark the page dirty
+  after each (hover/drag effects often change CSS only, not the DOM).
+- Upstream throttle: TurboWarp writes ~every 50 ms, intermediate values are dropped, but the rolling event list keeps the last 8
+  events, so a drag of ~15-20 position updates per second is the ceiling: fine for selection and sliders, coarse for fast gestures.

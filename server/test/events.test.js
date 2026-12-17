@@ -149,3 +149,9 @@ test('mouse move events (m,x,y) parse, clamp and drop garbage', () => {
   assert.equal(parseUpstream('5,m,abc,2').events.length, 0, 'non-numeric coordinate drops the event');
   assert.equal(parseUpstream('6,m,12').events.length, 0, 'missing coordinate drops the event');
 });
+
+test('mouse button events (d,x,y / u,x,y) parse like clicks and arrive in order with moves', () => {
+  const evs = parseUpstream('7,d,100,200¦8,m,110,205¦9,m,150,230¦10,u,150,230').events;
+  assert.deepEqual(evs.map((e) => [e.type, ...e.args]), [['d', 100, 200], ['m', 110, 205], ['m', 150, 230], ['u', 150, 230]]);
+  assert.equal(parseUpstream('11,d,5').events.length, 0, 'missing coordinate drops the event');
+});
