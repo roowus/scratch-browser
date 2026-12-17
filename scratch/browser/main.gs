@@ -287,9 +287,10 @@ proc fill_bevel x, y, w, h, color, r {
         if top + size > $y + $h {
             size = $y + $h - top;
         }
-        inset = $r - i * bh;
-        if $y + $h - top < inset {
-            inset = $y + $h - top;      # the bottom chamfer
+        inset = $r - i * bh;                 # the top chamfer
+        local frombottom = $y + $h - top - size;   # this band's distance from the bottom edge
+        if $r - frombottom < inset {
+            inset = $r - frombottom;         # the bottom chamfer (symmetric)
         }
         if inset < 0 {
             inset = 0;
@@ -1007,9 +1008,9 @@ proc menu_draw_row k {
     text MENU_X + MENU_VAL_X + (130 - length v * 8) / 2, mry + 10, v, 1, 20, 0;
     if $k < 4 {
         fill MENU_X + MENU_MIN_X, mry, 36, 36, C_BTN;
-        text MENU_X + MENU_MIN_X + 4, mry + 10, "-", 1, 4, 0;
+        text MENU_X + MENU_MIN_X + (36 - 8) / 2, mry + 10, "-", 1, 4, 0;
         fill MENU_X + MENU_PLUS_X, mry, 36, 36, C_BTN;
-        text MENU_X + MENU_PLUS_X + 4, mry + 10, "+", 1, 4, 0;
+        text MENU_X + MENU_PLUS_X + (36 - 8) / 2, mry + 10, "+", 1, 4, 0;
     }
 }
 
@@ -1043,12 +1044,57 @@ proc menu_click ux, uy {
                     menu_step k, 0 - 1;
                 } elif $ux >= MENU_X + MENU_PLUS_X and $ux < MENU_X + MENU_PLUS_X + 36 {
                     menu_step k, 1;
+                } elif $ux >= MENU_X + MENU_VAL_X and $ux < MENU_X + MENU_VAL_X + 130 and k < 3 {
+                    # click the VALUE: type the number directly (the ask box cannot be pre-filled, so the prompt
+                    # names the setting and its allowed range; empty answer = keep the current value)
+                    menu_edit k;
                 }
             }
             mry += MENU_ROW;
             k++;
         }
     }
+}
+
+# Direct edit of a value (user request: click the number and type it). The ask box cannot be pre-filled, so the
+# prompt names the setting and its range; the answer is snapped to the NEAREST allowed level and applied (empty =
+# unchanged). Lives in the click thread (ask blocks), like the URL field's flow; the render loop keeps drawing.
+proc menu_edit k {
+    ask_req = 1;
+    if $k == 1 {
+        ask "Colours (one of " & col_lv[1] & ".." & col_lv[length col_lv] & "):";
+    } else {
+        ask "JPEG quality (one of " & q_lv[1] & ".." & q_lv[length q_lv] & "):";
+    }
+    if answer() != "" {
+        # snap to the nearest allowed level (levels are ascending; a linear scan)
+        local best = 1;
+        local bestd = 999999;
+        local lv = col_lv;
+        if $k == 2 {
+            lv = q_lv;
+        }
+        local i = 1;
+        repeat length lv {
+            local d = answer() + 0 - (lv[i] + 0);
+            if d < 0 {
+                d = 0 - d;
+            }
+            if d < bestd {
+                bestd = d;
+                best = i;
+            }
+            i++;
+        }
+        if $k == 1 {
+            colours_i = best;
+        } else {
+            jpegq_i = best;
+        }
+        menu_send_q;
+        menu_dirty = 1;
+    }
+    ask_req = 0;
 }
 
 # Step row `k` by `d` (+1 / -1) and send the setting. Rows 1 and 2 both re-send the WHOLE quality setting
