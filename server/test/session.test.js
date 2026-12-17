@@ -544,17 +544,29 @@ bt('screenshot: the fast CDP capture is pixel-identical to Playwright\'s and has
   assert.ok(Buffer.from(shot.rgb).equals(ref), 'CDP capture must equal the Playwright capture');
 });
 
-bt('screenshot: a focused text box does not make the picture change (caret is hidden)', async (t) => {
+bt('screenshot: the caret is visible while typing and hidden again when idle', async (t) => {
   const s = await open(t, {}, { W: 400, H: 120 });
   await s.navigate(fixture.base + '/form');
   await s.click(30, 20); // focus the input
-  await sleep(300);
+  const caretColor = () => s.page.evaluate(() => getComputedStyle(document.querySelector('input')).caretColor);
+  await sleep(200);
+  const shown = await caretColor();
+  assert.ok(shown !== 'transparent' && shown !== 'rgba(0, 0, 0, 0)', `caret visible right after clicking the box (got ${shown})`);
+  await sleep(2200); // quiet for longer than the 1.5 s window
+  const hidden = await caretColor();
+  assert.ok(hidden === 'transparent' || hidden === 'rgba(0, 0, 0, 0)', `caret hidden again when idle (got ${hidden})`);
+  // and while idle the picture must be stable (no blinking caret to mark it dirty)
   const shots = [];
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 3; i++) {
     shots.push(Buffer.from((await s.screenshot()).rgb));
-    await sleep(350); // spans several caret blinks
+    await sleep(350);
   }
-  for (const x of shots.slice(1)) assert.ok(x.equals(shots[0]), 'picture changed between captures: the caret is blinking');
+  for (const x of shots.slice(1)) assert.ok(x.equals(shots[0]), 'picture changed while idle: the caret is blinking');
+  // typing brings it back
+  await s.type('a');
+  await sleep(200);
+  const again = await caretColor();
+  assert.ok(again !== 'transparent' && again !== 'rgba(0, 0, 0, 0)', 'caret visible while typing');
 });
 
 // ---- proxy CONNECT diagnostics and the DNS retry (user report: "the proxy server couldn't establish a secure

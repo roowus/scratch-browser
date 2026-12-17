@@ -33,12 +33,14 @@ COPY server/src server/src
 COPY player/browser.html player/browser.html
 COPY player/bench.html player/bench.html
 
-RUN useradd --create-home --uid 1000 app \
-    && chown -R app:app /app
-USER app
+# Reuse the uid-1000 user the node image ships (`node`) instead of useradd: a second
+# uid-1000 user would collide and fail the build. docker-compose.yml runs the container
+# as "1000:1000", which is this user either way.
+RUN mkdir -p /home/node && chown -R node:node /home/node /app
+USER node
 
 # Patchright (the patched Playwright driver session.js uses) downloads its own Chromium build.
-# Install it as the `app` user so the cache lives in /home/app/.cache and the browser runs unprivileged.
+# Install it as the `node` user so the cache lives in /home/node/.cache and the browser runs unprivileged.
 RUN cd server && npx patchright install chromium
 
 ENV NODE_ENV=production \

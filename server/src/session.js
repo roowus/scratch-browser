@@ -424,12 +424,25 @@ export function mapKey(name) {
 
 // Counts DOM mutations cheaply so the poller can tell "probably changed" without taking a screenshot.
 const MUTATION_COUNTER_SCRIPT = `(() => {
-  // Hide the blinking text caret: Playwright's page.screenshot({caret:'hide'}) did this per shot, the faster raw CDP capture does not,
-  // and a blinking caret would count as a page change twice a second. An adopted stylesheet is not blocked by a page's CSP.
+  // The text caret: a blinking caret counts as a page change twice a second and would keep the stream busy forever, so it is
+  // hidden by default — but a text box with no visible cursor feels broken. Rule: show it while the user is typing or clicking,
+  // hide it again after a moment of quiet. The class toggle is driven by real input events; the stylesheet is adopted (not
+  // injected as a <style>), so a page's CSP cannot block it.
   try {
     const sheet = new CSSStyleSheet();
-    sheet.replaceSync('*{caret-color:transparent!important}');
+    sheet.replaceSync('*{caret-color:transparent!important} html.sb-caret *{caret-color:auto!important}');
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    let caretTimer = 0;
+    const showCaret = () => {
+      document.documentElement.classList.add('sb-caret');
+      clearTimeout(caretTimer);
+      caretTimer = setTimeout(() => document.documentElement.classList.remove('sb-caret'), 1500);
+    };
+    for (const ev of ['keydown', 'keypress', 'input', 'mousedown', 'pointerdown']) {
+      window.addEventListener(ev, showCaret, { capture: true, passive: true });
+    }
+    // A programmatic focus (a click that lands in an input) should show it too.
+    document.addEventListener('focusin', showCaret, true);
   } catch {}
   try {
     window.__sbm = 0;

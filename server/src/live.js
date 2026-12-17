@@ -76,6 +76,7 @@ export class LiveSession {
     this.touchedAny = false;
     this.refineQueue = [];
     this.settleTimer = null;
+    this.settlePasses = 0; // consecutive refine passes over the same touched set (k=2 needs 2, docs/small-mode.md)
     this.chain = Promise.resolve();
     this.resizeChain = Promise.resolve(); // resizes and zoom changes run in order among themselves but never wait behind a slow navigation
     this.mouseQueue = []; // d / m / u / kd / ku in order, on their own queue (never behind a navigation); a pending `m` is replaced by a newer one
@@ -449,6 +450,7 @@ export class LiveSession {
     this.refineQueue = [];
     this.touched?.fill(0);
     this.touchedAny = false;
+    this.settlePasses = 0;
   }
 
   #scheduleSettle() {
@@ -491,6 +493,17 @@ export class LiveSession {
     }
     touched.fill(0);
     if (!runs.length) return;
+    // k = 2 (Small) pen passes cover ~93% of a pixel, not the ~99.2% of k = 1, so one settle pass leaves a faint ghost of the
+    // old colour (max 18/255 on 0.196% of pixels; two more passes = 0, docs/small-mode.md). Re-mark the same runs so the next
+    // idle pass redraws them once more, at most twice; a fresh capture resets the counter, so real changes always win.
+    if (this.base && this.base.W / Math.max(1, this.W) >= 2 && this.settlePasses < 2) {
+      for (const r of runs) {
+        const o = r.y * this.W + r.x;
+        for (let i = 0; i < r.w; i++) touched[o + i] = 1;
+      }
+      this.touchedAny = true;
+      this.settlePasses++;
+    }
     this.refineQueue = encodeFrames({ W, H, runs, clear: false, maxDigits: this.maxDigits, endOfBatch: this.frameGroups });
     this.log(`settle: ${runs.length} runs -> ${this.refineQueue.length} frame(s)`);
   }
@@ -544,6 +557,7 @@ export class LiveSession {
         clearTimeout(this.settleTimer);
         this.settleTimer = null;
         this.#markTouched(runs, full, prevPicture, shot.rgb);
+        this.settlePasses = 0;
         this.log(`capture: ${full ? 'full' : 'diff'} ${runs.length} runs -> ${payloads.length} frame(s)`);
       }
     } catch (e) {
