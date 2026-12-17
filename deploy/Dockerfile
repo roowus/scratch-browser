@@ -26,9 +26,12 @@ FROM node:22-slim
 
 # System libraries headless Chromium needs on Debian, plus fonts so pages render recognisably.
 # (Playwright's install-deps would also work, but this keeps the image to exactly what is used.)
+# Fonts: liberation (Latin/Cyrillic/Greek), noto-color-emoji, noto-core (Arabic, Hebrew, Devanagari, Thai and the
+# other non-CJK scripts — without it an Arabic or Hindi page renders as tofu boxes) and noto-cjk (Chinese, Japanese,
+# Korean). noto-cjk is ~250 MB installed; drop that one package if you do not need CJK browsing.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
-      fonts-liberation fonts-noto-color-emoji \
+      fonts-liberation fonts-noto-color-emoji fonts-noto-core fonts-noto-cjk \
       libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 \
       libcairo2 libcups2 libdrm2 libgbm1 libnspr4 libnss3 \
       libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 \
