@@ -1,0 +1,15 @@
+✔ layout viewport is BASE / Z, dpr is Z / r, media queries follow the layout, the identity screen survives (1492.746697ms)
+✔ Small keeps the layout of Full: only the number of pixels changes (358.471093ms)
+✔ every (r, Z) combination gives a screenshot of exactly the scene size, incl. odd scenes and non-integer BASE / Z (15162.930379ms)
+✔ click at scene pixel (sx, sy) lands on the element visible there, for every r and Z (incl. odd sizes) (9581.116575ms)
+✔ wheel: N scene px scrolls the page by N on-screen px (N * r / Z CSS px) (1426.242247ms)
+✔ rapid view switches (awaited): never a wrong-size or stale-content screenshot (3156.918245ms)
+✔ rapid view switches (fire and forget): never a wrong-size or stale-content screenshot (1764.825713ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 35008.991102

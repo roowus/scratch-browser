@@ -1,9 +1,12 @@
 costumes "blank.svg";
 
-# Cloud variables, see docs/protocol.md. All four must be READ somewhere or goboscript deletes them.
-#   f0, seq, st : server -> project
-#   ev          : project -> server (named `ev` because `in` is a goboscript keyword)
+# Cloud variables, see docs/protocol.md. All of them must be READ somewhere or goboscript deletes them.
+#   f0, f1, f2, seq, st : server -> project. f0..f2 are the RING_K = 3 frame slots (frame n lives in f<n mod 3>)
+#   ev                  : project -> server (named `ev` because `in` is a goboscript keyword)
+# Scratch allows 10 cloud variables per project; this is 6 (the ring can grow to 7 slots).
 cloud f0;
+cloud f1;
+cloud f2;
 cloud seq;
 cloud ev;
 cloud st;

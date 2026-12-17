@@ -15,6 +15,13 @@ export PATH="$HOME/.local/opt/node/bin:$HOME/.local/opt/goboscript:$PATH"
 LIBS="$HOME/.local/opt/chromium-libs/usr/lib/x86_64-linux-gnu"
 [ -d "$LIBS" ] && export LD_LIBRARY_PATH="$LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
+# Defaults for a remote user (measured, docs/capture-and-compression.md): push-based screencast capture (change -> capture 121 ms ->
+# 48 ms, idle CPU 6% -> 1%, capped at ~30 fps so animated pages cannot flood the link) and WebSocket compression (digit frames
+# shrink ~3.5x: a 977 KB frame takes 0.6 s instead of 2.0 s at 500 KB/s). Set SCREENCAST=0 / WS_DEFLATE=0 to turn either off.
+export SCREENCAST="${SCREENCAST:-1}"
+export SCREENCAST_MIN_MS="${SCREENCAST_MIN_MS:-33}"
+export WS_DEFLATE="${WS_DEFLATE:-1}"
+
 PORT="${PORT:-9080}"
 CLOUD_URL="${CLOUD_URL:-ws://127.0.0.1:$PORT}"
 OUT="${OUT:-$HOME/scratch-browser-demo/browser.html}"

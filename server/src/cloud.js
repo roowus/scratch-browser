@@ -127,11 +127,42 @@ export class CloudConnection extends EventEmitter {
 }
 
 /**
- * Start a cloud server. `onConnection(conn)` is called when a socket connects (before its
+ * permessage-deflate settings used when `perMessageDeflate: true` is passed to startCloudServer (WS_DEFLATE=1 in index.js).
+ * Chosen from the measurements in docs/capture-and-compression.md (real frames of Hacker News, Wikipedia and a local page):
+ *  * a 1 MB frame message shrinks to 0.29 MB (3.5x) at level 1 with a 1 KB window; level 6 gets 4.1x but costs 3 to 5x the CPU;
+ *  * threshold 1024: input events, acks and tiny diffs are not worth a zlib call;
+ *  * serverMaxWindowBits 10: pixel runs only repeat at short distances, so a 1 KB window compresses 11% better than the 32 KB default
+ *    and needs less memory (negotiated with the browser: `server_max_window_bits=10`);
+ *  * concurrencyLimit 2: ws runs zlib on libuv's thread pool; at most 2 compressions run at a time (the rest queue), which bounds the CPU
+ *    and memory burst when several sessions send a full frame together;
+ *  * serverNoContextTakeover: every message is compressed on its own and the compressor is freed right after, so nothing stays allocated
+ *    per connection and nothing fragments (the cloud-server README warning). Keeping the context gave no better ratio on this data
+ *    (consecutive frames are far apart, and a diff has little in common with the previous one). clientNoContextTakeover: the same for the
+ *    tiny client -> server messages.
+ */
+export const DEFLATE_DEFAULTS = Object.freeze({
+  threshold: 1024,
+  concurrencyLimit: 2,
+  serverNoContextTakeover: true,
+  clientNoContextTakeover: true,
+  serverMaxWindowBits: 10,
+  zlibDeflateOptions: Object.freeze({ level: 1 }),
+});
+
+/** false -> false; true -> DEFLATE_DEFAULTS; an object overrides the defaults (zlibDeflateOptions is merged one level deep). */
+export function deflateOptions(v) {
+  if (!v) return false;
+  if (v === true) return { ...DEFLATE_DEFAULTS, zlibDeflateOptions: { ...DEFLATE_DEFAULTS.zlibDeflateOptions } };
+  return { ...DEFLATE_DEFAULTS, ...v, zlibDeflateOptions: { ...DEFLATE_DEFAULTS.zlibDeflateOptions, ...v.zlibDeflateOptions } };
+}
+
+/**
+ * Start a cloud server. `perMessageDeflate` (default false): true, or an options object, turns on WebSocket compression for
+ * messages to the browser (see DEFLATE_DEFAULTS). `onConnection(conn)` is called when a socket connects (before its
  * handshake); listen for `conn.on('ready', ...)` to start talking to it.
  * Resolves to { wss, port, close() }.
  */
-export function startCloudServer({ port = 9080, host = '127.0.0.1', onConnection, httpHandler } = {}) {
+export function startCloudServer({ port = 9080, host = '127.0.0.1', onConnection, httpHandler, perMessageDeflate = false } = {}) {
   return new Promise((resolve, reject) => {
     // One port for both: WebSocket upgrades go to the cloud protocol, plain HTTP requests go to `httpHandler`
     // (used to serve the player page from the same origin, so the page can connect back to where it came from).
@@ -144,7 +175,7 @@ export function startCloudServer({ port = 9080, host = '127.0.0.1', onConnection
     const wss = new WebSocketServer({
       server: httpServer,
       maxPayload: 1 << 20, // client->server messages are tiny (input events)
-      perMessageDeflate: false, // can cause memory fragmentation on Linux (see cloud-server README)
+      perMessageDeflate: deflateOptions(perMessageDeflate), // off by default: can cause memory fragmentation on Linux (see cloud-server README)
     });
     httpServer.once('error', reject);
     httpServer.once('listening', () => {

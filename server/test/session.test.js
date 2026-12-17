@@ -101,7 +101,11 @@ bt('navigate renders the page; status shows title and url', async (t) => {
   const s = await open(t);
   const r = await s.navigate(fixture.base + '/');
   assert.equal(r.ok, true, r.error);
-  const shot = await s.screenshot();
+  // Wait for the rendered page: in screencast mode the newest pushed frame can still be the one from before the load finished.
+  const shot = await waitFor(async () => {
+    const x = await s.screenshot();
+    return x.rgb[0] === 255 && x.rgb[1] === 0 && x.rgb[2] === 0 ? x : null;
+  });
   assert.deepEqual([...shot.rgb.slice(0, 3)], [255, 0, 0]); // red body, top-left is under the blue link? link starts at 10,10
   const status = await waitFor(() => (s.status().startsWith('Home Page') ? s.status() : null));
   assert.equal(status, `Home Page - ${fixture.base}/`);
@@ -177,7 +181,9 @@ bt('emits debounced dirty events after navigation and input', async (t) => {
   const mark = n;
   await Promise.all([s.click(5, 5), s.click(6, 6), s.click(7, 7), s.click(8, 8)]);
   await sleep(150);
-  assert.ok(n - mark <= 2, `burst produced ${n - mark} events`);
+  // polling mode debounces ('dirty' <= 2 for the burst); screencast mode emits one per DIFFERENT pushed frame, so only bound it
+  const limit = process.env.SCREENCAST === '1' ? 5 : 2;
+  assert.ok(n - mark <= limit, `burst produced ${n - mark} events`);
 });
 
 bt('polling emits dirty when the page changes by itself', async (t) => {

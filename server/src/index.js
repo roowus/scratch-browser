@@ -5,6 +5,9 @@
 //        PLAYER_FILE (the packaged player page to serve at /, default ../player/browser.html, built by scripts/run-local.sh),
 //        BENCH_FILE (the packaged pen speed test served at /bench, default ../player/bench.html, see docs/bench.md),
 //        SETTLE_MS (600; 0 = off) idle time before drawing changed pixels a second time to remove faint burn-in,
+//        SCREENCAST=1 (push-based capture: Chromium streams lossless frames instead of 50 ms polling + screenshots, see docs/capture-and-compression.md),
+//        SCREENCAST_MIN_MS (default 0; with SCREENCAST=1 take frames at most this often, 33 = 30 per second; caps the CPU an endless animation costs),
+//        WS_DEFLATE=1 (permessage-deflate towards the browser, 3.4x fewer bytes for pixel frames; level 1, 1 KB window, at most 2 compressions at a time),
 //        ALLOW_PRIVATE=1 (dev only: lets the browser reach localhost / private networks)
 //
 // The same port serves the player page over HTTP, so you can just open http://<host>:<port>/ and it connects back to
@@ -26,6 +29,9 @@ const maxSessions = Number(process.env.MAX_SESSIONS ?? 4);
 const startUrl = process.env.START_URL ?? 'https://example.com';
 const allowPrivateNetworks = process.env.ALLOW_PRIVATE === '1';
 const verbose = process.env.VERBOSE === '1';
+const screencast = process.env.SCREENCAST === '1';
+const screencastMinFrameMs = Number(process.env.SCREENCAST_MIN_MS ?? 0);
+const perMessageDeflate = process.env.WS_DEFLATE === '1';
 const settleMs = Number(process.env.SETTLE_MS ?? 600); // 0 disables the idle "settle pass" that removes faint burn-in
 const playerFile = process.env.PLAYER_FILE ?? fileURLToPath(new URL('../../player/browser.html', import.meta.url));
 const benchFile = process.env.BENCH_FILE ?? fileURLToPath(new URL('../../player/bench.html', import.meta.url));
@@ -34,6 +40,7 @@ let active = 0;
 const server = await startCloudServer({
   port,
   host,
+  perMessageDeflate,
   httpHandler: createPlayerHandler(playerFile, benchFile),
   onConnection: (conn) => {
     if (active >= maxSessions) {
@@ -46,7 +53,7 @@ const server = await startCloudServer({
     const live = new LiveSession(conn, {
       startUrl,
       settleMs,
-      sessionOptions: { allowPrivateNetworks },
+      sessionOptions: { allowPrivateNetworks, screencast, screencastMinFrameMs },
       log: verbose ? (...a) => console.log(`[${id}]`, ...a) : undefined,
     });
     conn.on('close', () => {
@@ -57,6 +64,7 @@ const server = await startCloudServer({
 });
 
 console.log(`scratch-browser server listening on ${host}:${server.port}  (max ${maxSessions} sessions, start page ${startUrl})`);
+console.log(`  capture: ${screencast ? 'screencast (pushed frames)' : 'polling + screenshots'}, websocket compression: ${perMessageDeflate ? 'on' : 'off'}`);
 console.log(`  player page:  http://${host === '0.0.0.0' ? '<this-machine>' : host}:${server.port}/`);
 console.log(`  pen speed test (measures YOUR browser's GPU, no WebSocket needed):  http://${host === '0.0.0.0' ? '<this-machine>' : host}:${server.port}/bench`);
 if (host === '127.0.0.1' || host === 'localhost') {

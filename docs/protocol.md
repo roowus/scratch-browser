@@ -10,26 +10,55 @@ value we send is a **string**. The server has one private session per connection
 
 | Variable | Direction | Content |
 |---|---|---|
-| `☁ f0` | server -> project | frame payload (digits only, see "Frame payload") |
+| `☁ f0`, `☁ f1`, `☁ f2` | server -> project | the K = 3 frame slots: frame `n` is written to `f<n mod 3>` (digits only, see "Frame payload") |
 | `☁ seq` | server -> project | frame number, integer >= 1, increments by 1 per frame |
 | `☁ ev` | project -> server | upstream event list (see "Upstream events") |
 | `☁ st` | server -> project | status text for the UI (page title / URL / "loading...") |
 
-`☁ f0` and `☁ seq` are always sent in the SAME WebSocket frame, `☁ seq` last (`CloudConnection.send` does this).
-The client applies all updates of one WebSocket frame in a single task, so the project never sees a new `seq` with old `f0`.
-The project polls `seq` in a `forever` loop and draws when it changes.
+A slot variable and `☁ seq` are always sent in the SAME WebSocket frame, the slot FIRST and `☁ seq` LAST (`CloudConnection.send` does this).
+The client applies all updates of one WebSocket frame in a single task, so the project never sees a new `seq` with an old slot.
+The project polls `seq` in a `forever` loop and draws when it changes. Six cloud variables are used (`f0 f1 f2 seq ev st`); Scratch allows 10,
+so the ring could grow to K = 7.
 
-**One frame in flight.** The project only ever sees the LATEST `f0` when it polls, so if the server writes frame N+1 before
-the project has drawn frame N, frame N's pixels are lost (the pen layer then permanently misses them). Therefore the server
-sends frame N+1 only after the project acked frame N (`a,N`). When a diff is bigger than `MAX_PAYLOAD_DIGITS` it is
-split into consecutive frames, each sent only after the previous one was acked. If the project ever sees `seq` jump by
-more than 1 it sends an `x` (resync) event and the server answers with a FULL frame (`flags` bit0).
-The upstream throttle (~50 ms per write) therefore caps the rate at roughly 15 frames per second.
+## Ring buffer: up to K-1 frames in flight (K = 3)
+
+Why: a project only sees the variables' CURRENT values when it polls, and TurboWarp sends at most one upstream write per ~50 ms and drops
+the ones in between, so with a single slot and a single frame in flight the whole loop (server capture -> write -> draw -> ack ->
+next capture) is serialised on an ack round trip. Slots let the server write the next frame before the previous one was acked, without
+ever overwriting one the project has not read yet. Lossless by construction; measured and argued in `docs/perf.md` section 3 and `docs/pipeline.md`.
+
+`K` is the number of slot variables the PROJECT has. It announces it in its hello (`h,1,W,H,K`, see below); a project that sends no
+`K` (an older build) has K = 1 = only `f0`, and then everything below degenerates to the old "one frame in flight, slot f0".
+
+1. **Write.** Frame `n` (n = 1, 2, 3, ..., counted per session, +1 per payload) is written to slot variable `f<n mod K>` together with `seq = n`,
+   in ONE WebSocket frame, slot value first, `seq` last.
+2. **Window.** Let `acked` be the highest cumulative ack received (`a,N` means "every frame up to N is drawn"; 0 after a hello). The server writes
+   frame `m` only if `acked >= m - (K-1)`, i.e. **at most K-1 frames are unacked**. Writing `m` overwrites the slot of frame `m-K`, which is
+   therefore always one the project has finished with (K-1 is one frame more conservative than strictly needed: `acked >= m-K` would
+   already be safe). With K = 1 the window is 1: today's rule.
+3. **Project.** When `seq != last`: `jump = seq - last`. If `1 <= jump <= K-1` it processes EVERY frame `last+1 .. seq`, in order, reading
+   slot `i mod K` for frame `i` at the moment it draws it, and acks cumulatively (`a,<i>`; it may ack after every frame or after the batch,
+   the event list coalesces a trailing ack so the newest replaces the older one).
+4. **Resync.** If `jump > K-1` the frames in between are gone (a server that broke the window, a lost write) and a diff cannot be applied out of
+   order: the project draws NOTHING, sets `last = seq`, acks `seq` (so the server does not wait for frames nobody will draw) and sends
+   `x,W,H,last`. The server answers with a FULL frame (`flags` bit0), see `x` below.
+5. **seq going back.** `seq < last` means the server counts from 0 again (it restarted, or this is a project restart whose `last` was taken
+   from the old run): the project sets `last = 0` (and treats the picture as not yet received), then follows the rules above, so frames
+   `1..` are drawn from the start. On a project restart a ring server writes `seq = 0` first (before frame 1).
+6. **Ack timeout.** If the oldest unacked frame is not acked within `ackTimeoutMs` (30 s; any ack progress restarts the clock) the server
+   gives up on everything in flight (`acked := seq`), drops what it had queued and sends a full frame (the project sees a jump and
+   resyncs if it is more than K-1 behind, else it simply draws the stale diffs and then the full frame, which clears).
+7. **Server pipelining.** While frames are in flight the server may capture and diff the next screenshot against what it LAST SENT (`sent`), and it
+   does, as long as the window has room. A capture only starts when nothing is waiting to be written, so a slow project never causes a
+   backlog: changes made while it is busy are folded into one diff. See `docs/pipeline.md`.
+8. **Big diffs** split over several payloads simply occupy consecutive slots (each payload is one frame with its own seq).
+9. **Resize** (`x` with a new size) does not forget frames in flight: the full frame at the new size is written, after them, as soon as the
+   window has room (a resize used to be answered at once, overwriting an undrawn slot and causing a storm of resyncs).
 
 NOTE goboscript deletes variables that are never READ, which silently drops write-only cloud variables.
 Every cloud variable must be read somewhere in the project (a dummy read is fine). See `scratch/spike/main.gs`.
 
-## Frame payload (`☁ f0`)
+## Frame payload (`☁ f0`..`☁ f2`)
 
 Digits only (`0-9`), no separators. All numbers are zero-padded decimal with fixed width.
 
@@ -57,7 +86,7 @@ rect   := x(4) y(4) w(4)                                  = 12 digits
   the order: for a given frame, emit groups in the order produced by `encodeFrame` and do not reorder afterwards.
 
 Decoding in Scratch is positional: after the 10-digit header, read `rgb(8) h(4) n(5)`, then `n` times `x(4) y(4) w(4)`.
-The loop ends when the read position passes `length f0`.
+The loop ends when the read position passes the length of the slot's payload.
 
 ## Coordinates and scale (project side)
 
@@ -102,8 +131,8 @@ event := id "," type ( "," arg )*
 
 | type | args | meaning |
 |---|---|---|
-| `h` | `ver`,`W`,`H` | hello / (re)configure. First event after start. The project re-sends `h` every ~3 s until it has received a frame, and event ids restart at 1 when the green flag is clicked again, so the server must treat `h` as IDEMPOTENT: a repeated identical `h` while a frame is outstanding is ignored, and a new `h` after frames were already acked resets the event de-duplicator (`EventDeduper.reset()`), (re)sizes the viewport `W x H` and sends a full frame (`flags` bit0). `ver` = 1 |
-| `a` | `seq` | cumulative ack: frame `seq` is drawn. The server keeps at most ONE unacked frame in flight (see "One frame in flight") |
+| `h` | `ver`,`W`,`H`,`K` | hello / (re)configure. First event after start. The project re-sends `h` every ~3 s until it has received a frame, and event ids restart at 1 when the green flag is clicked again, so the server must treat `h` as IDEMPOTENT: a repeated identical `h` while a frame is outstanding is ignored, and a new `h` after frames were already acked resets the event de-duplicator (`EventDeduper.reset()`), (re)sizes the viewport `W x H` and sends a full frame (`flags` bit0), numbering again from 1 (after `seq = 0` for a ring project). `ver` = 1. `K` = ring slots the project has (1..7; optional, missing = 1), see "Ring buffer" |
+| `a` | `seq` | cumulative ack: every frame up to `seq` is drawn. The server keeps at most K-1 frames unacked (see "Ring buffer") |
 | `n` | `url` | navigate to `url` (server normalises: adds `https://` if no scheme, or does a search for non-URL text) |
 | `c` | `x`,`y` | click at scene pixel (x,y) |
 | `s` | `x`,`y`,`dy` | scroll wheel at (x,y), `dy` pixels (positive = down) |
@@ -112,7 +141,7 @@ event := id "," type ( "," arg )*
 | `b` | | back |
 | `f` | | forward |
 | `r` | | reload |
-| `x` | `W`,`H` | resize the viewport (quality / full-screen change) OR resync after the project noticed a `seq` jump (it sends its current W,H); server sends a full frame |
+| `x` | `W`,`H`,`last` | resize the viewport (quality / full-screen change) OR resync after the project noticed a `seq` jump larger than K-1 or a wrong-size picture (it sends its current W,H); server sends a full frame. `last` (optional) = the highest seq the project has consumed: if the size is unchanged and a full frame is already queued, or was written with a seq `> last`, the request is an echo and is ignored (that frame is still on its way); a full frame with seq `<= last` was consumed or skipped and is sent again. Without `last` (older project) an echo is a full frame queued within the last 3 s |
 
 Unknown event types are ignored (and logged). Malformed events must never crash the session.
 

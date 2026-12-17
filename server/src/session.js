@@ -41,6 +41,19 @@ export const LIMITS = {
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const toInt = (v, fallback = 0) => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : fallback);
 
+/** Width and height from a PNG's IHDR chunk (no decoding), or null. */
+function pngSize(png) {
+  if (png.length < 24 || png.readUInt32BE(0) !== 0x89504e47 || png.readUInt32BE(12) !== 0x49484452) return null;
+  return { W: png.readUInt32BE(16), H: png.readUInt32BE(20) };
+}
+
+/** PNG -> {W, H, rgb} (RGB, 3 bytes per pixel). */
+async function decodePng(png) {
+  const { data, info } = await sharp(png).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  if (info.channels !== 3) throw new Error(`unexpected channel count ${info.channels}`);
+  return { W: info.width, H: info.height, rgb: new Uint8Array(data.buffer, data.byteOffset, data.length) };
+}
+
 // ---------------------------------------------------------------------------------------------
 // Shared browser
 // ---------------------------------------------------------------------------------------------
@@ -399,10 +412,20 @@ const MUTATION_COUNTER_SCRIPT = `(() => {
  *  maxHeapBytes       close if the page JS heap exceeds this (0 = never, default 768 MiB)
  *  pollMs             poll interval for page changes (0 = off, default 50; was 250, which capped small updates at ~4 per second)
  *  pollAlways         emit 'dirty' on every poll even if no DOM mutation was seen (canvas/video/animations)
+ *  screencast         push-based capture (default: env SCREENCAST=1, else off). Chromium streams every lossless PNG frame it composites
+ *                     (Page.startScreencast); the session keeps the latest one, emits 'dirty' when a NEW picture differs from the previous one,
+ *                     and screenshot() / latestFrame() return it with no capture round trip and no polling. See docs/capture-and-compression.md.
+ *  screencastMinFrameMs  never take frames more often than this (default 0). A frame is acked late and Chromium sends the next one only after the
+ *                     ack, so an animation that never stops costs at most 1000/this PNG encodes per second instead of ~60
+ *  screencastWaitMs   screenshot() waits this long for a frame of the right size (after a resize / restart) before it falls back to
+ *                     captureScreenshot and restarts the screencast (default 3000)
+ *  screencastWatchdogMs  every this many ms, if the DOM changed but no frame arrived, verify with a real capture and restart the screencast
+ *                     when it missed a change (default 2000, 0 = off)
  *  debounceMs         coalesce 'dirty' events (default 40)
  *  userAgent          override the user agent string
  *  stealth            ordinary-Chrome identity (default: on unless env STEALTH=0, see stealth.js)
  *  timezoneId         override env BROWSER_TIMEZONE (default: the server's timezone). The locale is BROWSER_LOCALE (default en-US).
+ *  dropFrames         TESTS ONLY. () => boolean; screencast frames are discarded while it returns true (simulates a stalled stream)
  *  dial               TESTS ONLY. (address, port) => [address, port]; lets the proxy connect somewhere else than the checked address
  */
 export class BrowserSession extends EventEmitter {
@@ -427,6 +450,20 @@ export class BrowserSession extends EventEmitter {
   #browser = null;
   #onDisconnected = () => this.close('browser disconnected');
   #resolve;
+  // screencast state: #sc is the CDP session while a screencast is running, null otherwise.
+  #sc = null;
+  #scStarting = null;
+  #scBroken = false; // the screencast could not be (re)started: capture and detection fall back to screenshots and polling
+  #scWatchdog = null;
+  #frameNo = 0; // frames of the right size accepted so far (never reset)
+  #latest = null; // {no, png, W, H, rgb: Promise|null}
+  #waiters = new Set();
+  #wdFrameNo = -1;
+  #wdSig = '';
+  #lastAckAt = 0;
+  #ackTimers = new Set();
+  /** Counters for diagnostics and tests. */
+  scStats = { frames: 0, dirty: 0, same: 0, stale: 0, fallbacks: 0, restarts: 0, missed: 0 };
   /** Most recent request blocked by policy: {url, reason} (diagnostics and tests). */
   lastBlocked = null;
   blockedCount = 0;
@@ -443,11 +480,16 @@ export class BrowserSession extends EventEmitter {
       maxHeapBytes: 768 * 1024 * 1024,
       pollMs: 50,
       pollAlways: false,
+      screencast: process.env.SCREENCAST === '1',
+      screencastMinFrameMs: 0,
+      screencastWaitMs: 3000,
+      screencastWatchdogMs: 2000,
       debounceMs: 40,
       userAgent: null,
       stealth: stealthEnabled(),
       timezoneId: undefined,
       dial: null,
+      dropFrames: null,
       ...opts,
     };
     this.#resolve = cachedResolver(this.#opts.resolve);
@@ -522,6 +564,7 @@ export class BrowserSession extends EventEmitter {
       this.#hookPage(this.#page);
       this.#browser = browser;
       browser.on('disconnected', this.#onDisconnected);
+      if (this.#opts.screencast) await this.#startScreencast().catch(() => {});
       this.#armTimers();
       this.#status('');
     } catch (err) {
@@ -644,10 +687,11 @@ export class BrowserSession extends EventEmitter {
   }
 
   #armTimers() {
-    const { pollMs, maxLifetimeMs, maxHeapBytes } = this.#opts;
-    if (pollMs > 0) {
-      this.#pollTimer = setInterval(() => this.#poll(), pollMs);
-      this.#pollTimer.unref?.();
+    const { maxLifetimeMs, maxHeapBytes, screencastWatchdogMs } = this.#opts;
+    this.#armPoll();
+    if (this.#opts.screencast && screencastWatchdogMs > 0) {
+      this.#scWatchdog = setInterval(() => this.#watchdog(), screencastWatchdogMs);
+      this.#scWatchdog.unref?.();
     }
     if (maxLifetimeMs > 0) {
       this.#lifeTimer = setTimeout(() => this.close('max lifetime reached'), maxLifetimeMs);
@@ -658,6 +702,19 @@ export class BrowserSession extends EventEmitter {
       this.#heapTimer.unref?.();
     }
     this.#touch();
+  }
+
+  /** Polling is only needed when frames are not pushed to us (screencast off, or it could not be started). */
+  #armPoll() {
+    const { pollMs } = this.#opts;
+    const needed = pollMs > 0 && (!this.#opts.screencast || this.#scBroken);
+    if (needed && !this.#pollTimer) {
+      this.#pollTimer = setInterval(() => this.#poll(), pollMs);
+      this.#pollTimer.unref?.();
+    } else if (!needed && this.#pollTimer) {
+      clearInterval(this.#pollTimer);
+      this.#pollTimer = null;
+    }
   }
 
   #touch() {
@@ -796,6 +853,8 @@ export class BrowserSession extends EventEmitter {
   async resize(W, H) {
     const page = this.#ready();
     const size = BrowserSession.clampSize(W, H);
+    // A frame of the old size must never be returned once resize() was called: forget it now; new ones are accepted by size only.
+    if (size.W !== this.W || size.H !== this.H) this.#latest = null;
     this.W = size.W;
     this.H = size.H;
     await page.setViewportSize({ width: this.W, height: this.H });
@@ -838,8 +897,12 @@ export class BrowserSession extends EventEmitter {
     this.#markDirty();
   }
 
-  /** Viewport-sized RGB screenshot (3 bytes per pixel, row-major, no alpha). */
-  async screenshot() {
+  // -------------------------------------------------------------------------------------------
+  // Capture
+  // -------------------------------------------------------------------------------------------
+
+  /** One real capture through CDP (or Playwright when the CDP reply is lost): {W, H, rgb, png}. Never touches the screencast. */
+  async #captureShot() {
     const page = this.#ready();
     let png;
     try {
@@ -861,9 +924,185 @@ export class BrowserSession extends EventEmitter {
     } catch {
       png = await page.screenshot({ type: 'png', timeout: 5000, animations: 'allow', caret: 'hide' });
     }
-    const { data, info } = await sharp(png).removeAlpha().raw().toBuffer({ resolveWithObject: true });
-    if (info.channels !== 3) throw new Error(`unexpected channel count ${info.channels}`);
-    return { W: info.width, H: info.height, rgb: new Uint8Array(data.buffer, data.byteOffset, data.length) };
+    return { ...(await decodePng(png)), png };
+  }
+
+  /**
+   * Viewport-sized RGB screenshot (3 bytes per pixel, row-major, no alpha): {W, H, rgb}.
+   * In screencast mode this is the newest frame Chromium pushed (waiting briefly for one of the CURRENT viewport size after a
+   * resize, `frame` = its counter); the returned `rgb` may be shared with other callers, treat it as read-only.
+   */
+  async screenshot() {
+    this.#ready();
+    if (this.#opts.screencast && !this.#scBroken) {
+      for (let tries = 0; tries < 3 && !this.#closed; tries++) {
+        const frame = (await this.#waitFrame(this.#opts.screencastWaitMs)) && (await this.latestFrame());
+        if (frame && frame.W === this.W && frame.H === this.H) return frame; // (a resize can overtake the decode)
+        if (!frame) break;
+      }
+      if (this.#closed) throw new Error('session closed');
+      // No usable frame in time (lost, or the screencast died): take a real screenshot and start the screencast over.
+      this.scStats.fallbacks++;
+      this.#restartScreencast().catch(() => {});
+    }
+    const { W, H, rgb } = await this.#captureShot();
+    return { W, H, rgb };
+  }
+
+  /**
+   * Screencast mode only: the newest frame of the current viewport size as {W, H, rgb, frame} (`frame` counts accepted frames and
+   * grows by one for each picture that differs from the previous one), or null when there is none yet (right after start / resize).
+   */
+  async latestFrame() {
+    const f = this.#latest;
+    if (!f) return null;
+    f.decoded ??= decodePng(f.png).catch((err) => {
+      f.decoded = null;
+      throw err;
+    });
+    const { W, H, rgb } = await f.decoded;
+    if (this.#latest !== f && (W !== this.W || H !== this.H)) return null;
+    return { W, H, rgb, frame: f.no };
+  }
+
+  /** Number of distinct frames accepted from the screencast so far (0 when the mode is off). */
+  get frameCount() {
+    return this.#frameNo;
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Screencast (push-based capture)
+  // -------------------------------------------------------------------------------------------
+
+  /** Resolves true as soon as a frame of the current size is available, false after `ms`. */
+  #waitFrame(ms) {
+    if (this.#latest) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let timer;
+      const done = (v) => {
+        clearTimeout(timer);
+        this.#waiters.delete(done);
+        resolve(v);
+      };
+      timer = setTimeout(() => done(false), ms);
+      this.#waiters.add(done);
+    });
+  }
+
+  #startScreencast() {
+    return (this.#scStarting ??= (async () => {
+      try {
+        const page = this.#page;
+        if (!this.#sc) {
+          const cdp = await this.#context.newCDPSession(page);
+          cdp.on('Page.screencastFrame', (ev) => this.#onFrame(cdp, ev));
+          this.#sc = cdp;
+        }
+        this.#latest = null;
+        // The maximum is the largest viewport we allow, so frames are never scaled down: they are exactly the viewport size.
+        await this.#sc.send('Page.startScreencast', { format: 'png', maxWidth: LIMITS.maxW, maxHeight: LIMITS.maxH, everyNthFrame: 1 });
+        this.#scBroken = false;
+      } catch (err) {
+        this.#scBroken = true;
+        throw err;
+      } finally {
+        this.#scStarting = null;
+        if (!this.#closed) this.#armPoll();
+      }
+    })());
+  }
+
+  /** Stop and start again (a fresh first frame follows at once even on a static page). A broken session gets a new CDP session. */
+  async #restartScreencast() {
+    if (this.#closed || !this.#page) return;
+    await this.#scStarting?.catch(() => {});
+    this.scStats.restarts++;
+    try {
+      await Promise.race([this.#sc?.send('Page.stopScreencast'), new Promise((r) => setTimeout(r, 1000))]);
+    } catch {
+      /* the session may be dead */
+    }
+    if (this.#closed) return;
+    this.#latest = null;
+    try {
+      await this.#startScreencast();
+    } catch {
+      const dead = this.#sc;
+      this.#sc = null;
+      dead?.detach().catch(() => {});
+      if (!this.#closed) await this.#startScreencast();
+    }
+  }
+
+  #onFrame(cdp, ev) {
+    // Ack at once so Chromium keeps sending (we only keep the newest picture, so nothing needs protecting), but no faster than
+    // screencastMinFrameMs: Chromium produces the next frame only after the ack.
+    const ack = () => cdp.send('Page.screencastFrameAck', { sessionId: ev.sessionId }).catch(() => {});
+    const t = performance.now();
+    const at = Math.max(t, this.#lastAckAt + this.#opts.screencastMinFrameMs);
+    this.#lastAckAt = at;
+    if (at - t < 1) ack();
+    else {
+      const timer = setTimeout(() => (this.#ackTimers.delete(timer), ack()), at - t);
+      this.#ackTimers.add(timer);
+    }
+    if (this.#closed || cdp !== this.#sc || this.#opts.dropFrames?.()) return;
+    this.scStats.frames++;
+    const png = Buffer.from(ev.data, 'base64');
+    const size = pngSize(png);
+    // Only frames of the current viewport size count: right after a resize Chromium still delivers frames of the old size (and
+    // sometimes a transient one, e.g. 161x113 for a 161x121 viewport). They are dropped here and never returned.
+    if (!size || size.W !== this.W || size.H !== this.H) {
+      this.scStats.stale++;
+      return;
+    }
+    const prev = this.#latest;
+    if (prev && prev.png.equals(png)) {
+      this.scStats.same++;
+      return;
+    }
+    this.#latest = { no: ++this.#frameNo, png, W: size.W, H: size.H, decoded: null };
+    this.scStats.dirty++;
+    for (const w of [...this.#waiters]) w(true);
+    this.emit('dirty');
+  }
+
+  /**
+   * Safety net, only in screencast mode: if the DOM changed but no frame arrived during the interval, take a real capture and
+   * compare it with the newest frame. A difference means the stream stalled: restart it and ask for a capture. (Invisible DOM
+   * changes are normal and cost one extra capture per interval at most.) A screencast that could not be restarted is retried here.
+   */
+  #scVerifying = false;
+  async #watchdog() {
+    if (this.#closed || !this.#page || this.#scVerifying) return;
+    this.#scVerifying = true;
+    try {
+      if (this.#scBroken) {
+        await this.#restartScreencast();
+        this.emit('dirty');
+        return;
+      }
+      const sig = await this.#page.evaluate(() => `${window.__sbm | 0}|${window.scrollX}|${window.scrollY}`, undefined, { isolatedContext: false });
+      const frameNo = this.#frameNo;
+      const moved = sig !== this.#wdSig;
+      this.#wdSig = sig;
+      const quiet = frameNo === this.#wdFrameNo;
+      this.#wdFrameNo = frameNo;
+      if (!moved || !quiet) return;
+      await new Promise((r) => setTimeout(r, 150)); // a frame may simply be on its way
+      if (this.#closed || this.#frameNo !== frameNo) return;
+      const real = await this.#captureShot();
+      const mine = this.#frameNo === frameNo ? await this.latestFrame() : null;
+      if (this.#closed || !mine || this.#frameNo !== frameNo) return;
+      if (real.W === mine.W && real.H === mine.H && Buffer.compare(real.rgb, mine.rgb) === 0) return;
+      this.scStats.missed++;
+      await this.#restartScreencast();
+      this.emit('dirty');
+    } catch {
+      /* page navigating or closing */
+    } finally {
+      this.#scVerifying = false;
+    }
   }
 
   /** Idempotent. Closes the context (the shared browser stays up) and emits 'close' once. */
@@ -873,7 +1112,14 @@ export class BrowserSession extends EventEmitter {
     clearTimeout(this.#dirtyTimer);
     clearInterval(this.#pollTimer);
     clearInterval(this.#heapTimer);
+    clearInterval(this.#scWatchdog);
     clearTimeout(this.#idleTimer);
+    this.#latest = null;
+    for (const t of this.#ackTimers) clearTimeout(t);
+    this.#ackTimers.clear();
+    for (const w of [...this.#waiters]) w(false);
+    this.#sc?.send('Page.stopScreencast').catch(() => {}); // best effort; closing the context detaches the session anyway
+    this.#sc = null;
     clearTimeout(this.#lifeTimer);
     this.#browser?.off('disconnected', this.#onDisconnected);
     const ctx = this.#context;

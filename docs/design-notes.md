@@ -60,7 +60,7 @@ Already done: unchanged pixels are never sent (server/src/diff.js).
 ## Measured end to end (real server + real project + real TurboWarp, software GL, 4 cores)
 - Full 960x672 page (Hacker News, ~88k runs): about 6 to 10 s to draw. A click that loads a new page: about 6 s.
 - Pages with animations (e.g. Wikipedia's donation banner) produce a steady stream of small diffs.
-- One frame in flight plus the 50 ms upstream throttle caps the frame rate at roughly 15 fps.
+- One frame in flight plus the 50 ms upstream throttle capped the frame rate at roughly 15 to 20 fps. Since the ring buffer (3 slots, 2 frames in flight, docs/pipeline.md) the ceiling is about 20 x 2 per ack message and the loop no longer waits for an ack round trip before every frame.
 
 ## Burn-in and scan lines (user report, root cause found)
 - Symptom: old page content shows through after a refresh, and CRT-like horizontal stripes.

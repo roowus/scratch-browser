@@ -50,7 +50,8 @@ describe('with a server', () => {
 
   test('(a) hello arrives with W,H and ids start at 1', async () => {
     const h = await server.nextEvent((e) => e.type === 'h');
-    assert.deepEqual(h.args, ['1', '960', '672']);
+    assert.deepEqual(h.args, ['1', '960', '672', '3'], 'ver, W, H and the ring size K = 3');
+    assert.equal(server.K, 3);
     assert.equal(h.id, 1);
     assert.deepEqual(server.viewport, { W: 960, H: 672 });
   });
@@ -103,6 +104,38 @@ describe('with a server', () => {
     assert.ok(changedInside > patch.w * patch.h * 0.9, `only ${changedInside} pixels changed inside the patch`);
     const a = await server.nextEvent((e) => e.type === 'a' && Number(e.args[0]) === seq);
     assert.ok(a);
+  });
+
+  test('ring: many small diffs written back to back (K-1 = 2 in flight) end up pixel-identical to the same frames sent one at a time', async () => {
+    const region = { x: 400, y: 300, w: 250, h: 150 }; // empty in makeScene and untouched by the other tests
+    const frames = [];
+    for (let n = 1; n <= 60; n++) {
+      const r = Buffer.from(scene1);
+      fillRect(r, 960, 672, region.x + ((n * 13) % 200), region.y + ((n * 7) % 110), 40, 20, 0x202020 + n * 0x030507);
+      fillRect(r, 960, 672, region.x + ((n * 29) % 240), region.y + ((n * 17) % 148), 8, 1, 0x000000 + n * 0x010305);
+      frames.push(r);
+    }
+    server.cursor = server.events.length;
+    const run = async (pipelined) => {
+      await server.sendRaster(scene1, { clear: true }); // identical start: erase all, draw the scene
+      const t0 = Date.now();
+      for (const r of frames) await server.sendRaster(r, { waitAck: !pipelined });
+      await server.waitFor(() => server.acked >= server.seq, 30000, 'ack of the last frame');
+      const ms = Date.now() - t0;
+      await sleep(400);
+      return { stage: await readStage(player.canvas), ms };
+    };
+    server.maxUnacked = 0;
+    const piped = await run(true);
+    const maxPiped = server.maxUnacked;
+    const serial = await run(false);
+    save('stream-pipelined.png', piped.stage.png);
+    const st = diffStats(pageArea(piped.stage), frames.at(-1));
+    console.log(`60 small frames: pipelined ${piped.ms} ms (${((60 * 1000) / piped.ms).toFixed(1)} frames/s, up to ${maxPiped} unacked), serial ${serial.ms} ms (${((60 * 1000) / serial.ms).toFixed(1)} frames/s); MAE vs the server picture ${st.mae.toFixed(3)}`);
+    assert.equal(maxPiped, 2, 'the ring was really used: K-1 = 2 frames in flight');
+    assert.ok(st.mae < MAE_LIMIT, `mean abs error ${st.mae}`);
+    assert.equal(Buffer.compare(piped.stage.data, serial.stage.data), 0, 'the pipelined stage is byte-identical to the one-at-a-time stage: no frame lost, repeated or reordered');
+    assert.equal(server.events.slice(server.cursor).filter((e) => e.type === 'x').length, 0, 'a jump of 2 is inside the window: no resync');
   });
 
   test('(e) a click in the page area sends c,x,y in scene px', async () => {
@@ -242,16 +275,18 @@ describe('with a server', () => {
     server.cursor = server.events.length;
     const scene3 = Buffer.from(scene1);
     fillRect(scene3, 960, 672, 700, 330, 150, 90, 0x0000ff);
-    await server.sendRaster(scene3, { seq: server.seq + 2 }); // pretend a frame was lost
+    const skipTo = server.seq + 3;
+    await server.sendRaster(scene3, { seq: skipTo }); // pretend frames were lost: a jump of 3 is larger than K-1 = 2
     const x = await server.nextEvent((e) => e.type === 'x');
-    assert.deepEqual(x.args, ['960', '672']);
+    assert.deepEqual(x.args.slice(0, 2), ['960', '672']);
+    assert.equal(Number(x.args[2]), skipTo, 'x tells the server how far the project got (`last`)');
   });
 
   test('small-screen mode: x event, then a 480x336 scene is drawn at 2x', async () => {
     server.cursor = server.events.length;
     await player.page.mouse.click(box.x + 862, box.y + 24); // "Small"
     const x = await server.nextEvent((e) => e.type === 'x');
-    assert.deepEqual(x.args, ['480', '336']);
+    assert.deepEqual(x.args.slice(0, 2), ['480', '336']);
     await server.waitFor(() => server.sentFrames.at(-1).clear && server.viewport.W === 480, 10000, 'full frame');
     await server.waitFor(() => server.acked >= server.seq, 20000, 'ack');
     await sleep(400);
@@ -276,7 +311,7 @@ describe('with a server', () => {
     server.cursor = server.events.length;
     await server.sendRaster(makeScene(960, 672), { W: 960, H: 672, clear: true });
     const x = await server.nextEvent((e) => e.type === 'x', 8000);
-    assert.deepEqual(x.args, ['480', '336'], 'the project must re-request the size it wants');
+    assert.deepEqual(x.args.slice(0, 2), ['480', '336'], 'the project must re-request the size it wants');
     // the fake server answers an x event with a full frame at that size
     await server.waitFor(() => server.sentFrames.at(-1).clear && server.viewport.W === 480, 10000, 'corrective full frame');
     await server.waitFor(() => server.acked >= server.seq, 20000, 'ack');

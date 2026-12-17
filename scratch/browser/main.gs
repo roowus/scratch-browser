@@ -61,6 +61,9 @@ var cur_w = 960;            # scene size of the last frame drawn (what the user 
 var cur_h = 672;
 var cur_k = 1;
 var last = 0;               # last seq drawn
+var RING_K = 3;             # ring slots: cloud variables f0..f{RING_K-1} (stage.gs), announced to the server in `h`. docs/protocol.md "Ring buffer"
+var fdata = "";             # the slot (payload) being drawn, see load_slot
+var target = 0;             # seq seen at the top of the loop
 var got_frame = 0;
 var tw_ok = 0;
 var fallback = 0;
@@ -102,7 +105,7 @@ proc send_event item {
 }
 
 proc send_hello {
-    send_event "h,1," & scene_w & "," & scene_h;
+    send_event "h,1," & scene_w & "," & scene_h & "," & RING_K;
     hello_t = timer();
 }
 
@@ -217,13 +220,27 @@ proc show_fallback twok {
     }
 }
 
-# Decode and draw the frame in f0 (docs/protocol.md "Frame payload"). Pure positional digit extraction.
+# Frame n lives in slot n mod RING_K (one cloud variable per slot). Copy it into fdata (strings are immutable: this is a
+# reference, not a copy of the digits). Every slot variable must be READ here or goboscript deletes it. Add a branch per slot
+# when RING_K grows (and a `cloud f<n>;` in stage.gs; the project may have at most 10 cloud variables: RING_K <= 7).
+proc load_slot n {
+    local slot = $n % RING_K;
+    if slot == 1 {
+        fdata = f1;
+    } elif slot == 2 {
+        fdata = f2;
+    } else {
+        fdata = f0;
+    }
+}
+
+# Decode and draw the frame in fdata (docs/protocol.md "Frame payload"). Pure positional digit extraction.
 proc draw_frame {
-    local n = length f0;
-    local ver = f0[1];
-    local fw = (f0[2] & f0[3] & f0[4] & f0[5]) + 0;
-    local fh = (f0[6] & f0[7] & f0[8] & f0[9]) + 0;
-    local flags = f0[10];
+    local n = length fdata;
+    local ver = fdata[1];
+    local fw = (fdata[2] & fdata[3] & fdata[4] & fdata[5]) + 0;
+    local fh = (fdata[6] & fdata[7] & fdata[8] & fdata[9]) + 0;
+    local flags = fdata[10];
     if ver == 1 and fw > 0 and fh > 0 {
         cur_w = fw;
         cur_h = fh;
@@ -256,12 +273,12 @@ proc draw_frame {
         local gx0 = 0;
         local gx1 = 0;
         until i > n {
-            # Digits are read with ARITHMETIC (f0[i] * 1000 + f0[i + 1] * 100 ...), not by joining characters into a string and
+            # Digits are read with ARITHMETIC (fdata[i] * 1000 + fdata[i + 1] * 100 ...), not by joining characters into a string and
             # parsing it: 2.5 to 3.5x cheaper per rect in the compiled VM, identical result (docs/scratch-optimization.md).
             # The colour stays a joined string because set_pen_color takes it as is.
-            c = f0[i] & f0[i + 1] & f0[i + 2] & f0[i + 3] & f0[i + 4] & f0[i + 5] & f0[i + 6] & f0[i + 7];
-            gh = f0[i + 8] * 1000 + f0[i + 9] * 100 + f0[i + 10] * 10 + f0[i + 11];
-            cnt = f0[i + 12] * 10000 + f0[i + 13] * 1000 + f0[i + 14] * 100 + f0[i + 15] * 10 + f0[i + 16];
+            c = fdata[i] & fdata[i + 1] & fdata[i + 2] & fdata[i + 3] & fdata[i + 4] & fdata[i + 5] & fdata[i + 6] & fdata[i + 7];
+            gh = fdata[i + 8] * 1000 + fdata[i + 9] * 100 + fdata[i + 10] * 10 + fdata[i + 11];
+            cnt = fdata[i + 12] * 10000 + fdata[i + 13] * 1000 + fdata[i + 14] * 100 + fdata[i + 15] * 10 + fdata[i + 16];
             i += 17;
             r = gh / 2;
             # per-group constants hoisted out of the per-run loop
@@ -271,9 +288,9 @@ proc draw_frame {
             set_pen_color c;
             set_pen_size (gh + SZ) * kk;
             repeat cnt {
-                x = f0[i + 0] * 1000 + f0[i + 1] * 100 + f0[i + 2] * 10 + f0[i + 3];
-                y = f0[i + 4] * 1000 + f0[i + 5] * 100 + f0[i + 6] * 10 + f0[i + 7];
-                w = f0[i + 8] * 1000 + f0[i + 9] * 100 + f0[i + 10] * 10 + f0[i + 11];
+                x = fdata[i + 0] * 1000 + fdata[i + 1] * 100 + fdata[i + 2] * 10 + fdata[i + 3];
+                y = fdata[i + 4] * 1000 + fdata[i + 5] * 100 + fdata[i + 6] * 10 + fdata[i + 7];
+                w = fdata[i + 8] * 1000 + fdata[i + 9] * 100 + fdata[i + 10] * 10 + fdata[i + 11];
                 i += 12;
                 cy = gy0 - y * kk;
                 goto x * kk + gx0, cy;
@@ -312,26 +329,44 @@ onflag {
     send_hello;
     forever {
         if seq != last {
-            jump = seq - last;
-            last = seq;
-            if fallback == 1 {
-                fallback = 0;
-                erase_all;
-                draw_chrome;
+            target = seq;
+            if target < last {
+                # The server counts again from 0: it restarted (or we did: `last` was taken from the old run's seq). Nothing is
+                # lost, there is just nothing before frame 1. With no frame yet, the hello-retry timer asks the server again.
+                last = 0;
+                got_frame = 0;
             }
-            got_frame = 1;
-            draw_frame;
-            push_event "a," & last, 1;
-            # Frames are incremental, so a skipped seq means pixels were lost: ask for a full frame.
-            if jump > 1 and jump < 100000 {
-                send_event "x," & scene_w & "," & scene_h;
+            jump = target - last;
+            if jump >= 1 and jump < RING_K {
+                # Draw EVERY frame from last+1 to seq, in order. Slot n mod RING_K still holds frame n: the server writes frame m
+                # only after frame m-(RING_K-1) was acked. Ack each one (cumulative, the newest ack replaces an older one in the
+                # event list), so a long batch frees window while it is still drawing.
+                if fallback == 1 {
+                    fallback = 0;
+                    erase_all;
+                    draw_chrome;
+                }
+                repeat jump {
+                    last++;
+                    load_slot last;
+                    got_frame = 1;
+                    draw_frame;
+                    push_event "a," & last, 1;
+                }
+            } elif jump >= RING_K {
+                # More than RING_K-1 frames behind: the slots of the in-between frames are overwritten and diffs cannot be applied
+                # out of order, so draw NOTHING, skip to the newest seq, ack it (the server must not wait for frames nobody will
+                # draw) and ask for a full frame. `last` in the event tells the server which frames we have consumed.
+                last = target;
+                push_event "a," & last, 1;
+                send_event "x," & scene_w & "," & scene_h & "," & last;
             }
         }
         # Self-heal: the picture on screen is not the size we asked for and has been that way for MISMATCH_SECS. Ask again.
         # (The server ignores a repeat while it is already sending that size, so this cannot start a storm.)
         if mismatch_t > 0 {
             if timer() - mismatch_t > MISMATCH_SECS {
-                send_event "x," & scene_w & "," & scene_h;
+                send_event "x," & scene_w & "," & scene_h & "," & last;
                 mismatch_t = timer() + 0.001;
             }
         }
@@ -400,7 +435,7 @@ proc bar_click ux, uy {
             set_scene FULL_W;
         }
         chrome_dirty = 1;
-        send_event "x," & scene_w & "," & scene_h;
+        send_event "x," & scene_w & "," & scene_h & "," & last;
     }
 }
 

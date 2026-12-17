@@ -129,7 +129,7 @@ async function runLatency(latency) {
     onConnection: (conn) => {
       const origSend = conn.send.bind(conn);
       conn.send = (updates) => {
-        const f0 = [...updates].find?.(([n]) => n === '☁ f0');
+        const f0 = [...updates].find?.(([n]) => /^☁ f\d$/.test(n));
         const seq = [...updates].find?.(([n]) => n === '☁ seq');
         if (f0 && f0[1].length >= 10 && f0[1][0] === '1') {
           const p = f0[1];

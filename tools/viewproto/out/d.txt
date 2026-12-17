@@ -1,0 +1,2 @@
+rapid (awaited): 40 requests, 41 screenshots, bad=0, applies=40 coalesced=0 stale-retries=0 settle median 30 ms
+rapid (fire-and-forget): 40 requests, 23 screenshots, bad=0, applies=31 coalesced=17 stale-retries=0 settle median 32 ms

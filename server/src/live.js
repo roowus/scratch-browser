@@ -2,12 +2,16 @@
 // (headless Chromium page), the frame differ and the frame codec. See docs/protocol.md.
 //
 // Flow:  project --ev--> parse/dedupe --> page actions --> page 'dirty' --> screenshot --> diff vs last sent
-//        --> encode --> ONE frame in flight --> project draws it and acks (a,<seq>) --> next frame / re-capture
+//        --> encode --> up to K-1 frames in flight (ring of K slots) --> project draws them in order and acks (a,<seq>,
+//        cumulative) --> next frame. See docs/protocol.md "Ring buffer" and docs/pipeline.md.
 //
-// Rules this file enforces (see "One frame in flight" in docs/protocol.md):
-//  - never write frame N+1 before frame N was acked (the project would only see the latest f0 and lose pixels);
-//  - while a frame is unacked we do not even screenshot: the next capture is diffed against what we last SENT, so
-//    stale intermediate states are skipped for free (coalescing);
+// Rules this file enforces:
+//  - frame n goes into slot n mod K (variable f<n mod K>) together with seq=n in ONE WebSocket frame, slot FIRST, seq LAST;
+//  - at most K-1 frames are unacked: frame m is written only once acked >= m-(K-1), so a slot is never overwritten before the
+//    project drew it (K = 1, an old project without a ring: window 1, slot f0, exactly the old "one frame in flight");
+//  - capture is PIPELINED: a screenshot may be taken and diffed while frames are in flight. The diff is against what we last
+//    SENT (`sent`), never against what is on screen, and a new capture only starts when nothing is waiting in `queue`, so a
+//    slow project never causes a backlog: changes made while it is busy are coalesced into the next capture;
 //  - `h` is idempotent; ids restarting from 1 (project restarted) reset the de-duplicator.
 
 import { BrowserSession } from './session.js';
@@ -17,6 +21,7 @@ import { EventDeduper, parseUpstream } from './events.js';
 
 const noop = () => {};
 const SETTLE_MIN_DELTA = 62; // per channel, 0..255
+const MAX_RING = 7; // cloud variables are limited to 10 per project: f0..f{K-1} + seq + ev + st
 
 export class LiveSession {
   /**
@@ -24,6 +29,8 @@ export class LiveSession {
    * @param opts  { startUrl, sessionOptions, makeSession, ackTimeoutMs, settleMs, log }
    *   settleMs: once the page has been idle this long, redraw the pixels touched since the last settle once more
    *   (0 disables). One pen pass covers 99.2% of a pixel, so ~0.8% of the old colour would otherwise remain.
+   *   maxWindow: most frames we leave unacked whatever ring the project announces (default: K-1; 1 = never pipeline)
+   *   speculate: also capture while the window is full (default false, see #pump)
    */
   constructor(conn, opts = {}) {
     this.conn = conn;
@@ -40,9 +47,14 @@ export class LiveSession {
     this.session = null;
     this.W = 0;
     this.H = 0;
+    this.speculate = opts.speculate ?? false; // capture even when the window is full (the diff then waits, stale, for the next ack)
+    this.maxWindow = Math.max(1, opts.maxWindow ?? MAX_RING); // cap on unacked frames, whatever the project's ring (1 = no pipelining)
+    this.K = 1; // ring slots the project has (its `h` event says; a project that does not say has only f0)
     this.seq = 0; // last frame number written
-    this.inFlight = 0; // seq of the unacked frame, 0 = none
+    this.acked = 0; // highest cumulative ack (the project drew every frame up to here)
     this.queue = []; // payloads waiting for their turn (a diff split over several frames)
+    this.fullQueued = 0; // how many of the payloads in `queue` belong to a full (clear) capture
+    this.fullEndSeq = 0; // seq of the last payload of the most recently WRITTEN full capture
     this.sent = null; // RGB the project has (or will have once the queue is drained)
     this.forceFull = true;
     this.lastFullAt = 0;
@@ -60,11 +72,25 @@ export class LiveSession {
     this.settleTimer = null;
     this.chain = Promise.resolve();
     this.resizeChain = Promise.resolve(); // resizes run in order among themselves but never wait behind a slow navigation
-    this.stats = { frames: 0, digits: 0, captures: 0 };
+    this.stats = { frames: 0, digits: 0, captures: 0, maxInFlight: 0 };
 
     conn.on('ready', () => conn.send([['☁ f0', '0'], ['☁ seq', '0'], ['☁ ev', ''], ['☁ st', 'waiting for the project...']]));
     conn.on('set', (name, value) => name === '☁ ev' && this.#onEvents(value));
     conn.on('close', () => this.close());
+  }
+
+  /** Unacked frames (0 = idle). */
+  get inFlight() {
+    return this.seq - this.acked;
+  }
+
+  /** Most unacked frames we allow: K-1 with a ring (a slot is only reused after its frame was drawn), 1 without. */
+  get window() {
+    return Math.max(1, Math.min(this.maxWindow, this.K - 1));
+  }
+
+  #hasRoom() {
+    return this.seq - this.acked < this.window;
   }
 
   // ------------------------------------------------------------------ upstream events
@@ -83,12 +109,35 @@ export class LiveSession {
     }
   }
 
-  #onAck(seq) {
-    if (this.inFlight && seq >= this.inFlight) {
-      this.inFlight = 0;
-      clearTimeout(this.ackTimer);
+  /** `a,N` is CUMULATIVE: every frame up to N was drawn. */
+  #onAck(n) {
+    if (!(n > this.acked)) return; // stale or repeated
+    this.acked = Math.min(n, this.seq); // an ack for a frame we never wrote (old numbering) cannot free more than we have written
+    clearTimeout(this.ackTimer);
+    this.ackTimer = null;
+    if (this.inFlight) this.#armAckTimer(); // progress: give the rest a fresh timeout
+    this.#pump();
+  }
+
+  /** No ack for the oldest unacked frame within ackTimeoutMs: the project stalled or a write was lost. Start over with a full frame. */
+  #armAckTimer() {
+    if (this.ackTimer) return;
+    this.ackTimer = setTimeout(() => {
+      this.ackTimer = null;
+      if (this.closed || !this.inFlight) return;
+      this.log(`no ack for frames ${this.acked + 1}..${this.seq}, resending a full frame`);
+      this.acked = this.seq; // give up on what is in flight: the full frame replaces all of it
+      this.#dropQueue();
+      this.#clearSettle();
+      this.forceFull = true;
+      this.needCapture = true;
       this.#pump();
-    }
+    }, this.ackTimeoutMs);
+  }
+
+  #dropQueue() {
+    this.queue = [];
+    this.fullQueued = 0;
   }
 
   async #handle(ev) {
@@ -96,13 +145,20 @@ export class LiveSession {
     const a = ev.args;
     switch (ev.type) {
       case 'h':
-        return this.#hello(Number(a[0]), Number(a[1]), Number(a[2]));
+        return this.#hello(Number(a[0]), Number(a[1]), Number(a[2]), a[3] === undefined ? 1 : Number(a[3]));
       case 'x': {
         const W = Number(a[0]);
         const H = Number(a[1]);
-        // The project also sends `x` when it notices a seq jump. If the size is unchanged and we queued a full frame a moment
-        // ago, that request is just an echo of the same event: do not start another full repaint.
-        if (W === this.W && H === this.H && (this.forceFull || Date.now() - this.lastFullAt < 3000)) return;
+        // The project also sends `x` when it notices a seq jump (or a wrong-size picture). If the size is unchanged and a full
+        // frame is already on its way, that request is just an echo of the same event: do not start another full repaint.
+        // "On its way" = not yet captured/written, or written AFTER the last frame the project says it consumed (`a[2]`). A full
+        // frame the project skipped (seq <= its `last`) is gone, so that one must be sent again. Old projects send no `last`:
+        // then we fall back to "a full frame was queued within the last 3 s".
+        if (W === this.W && H === this.H) {
+          const coming = this.forceFull || this.fullQueued > 0;
+          const echo = a[2] !== undefined ? this.fullEndSeq > Number(a[2]) : Date.now() - this.lastFullAt < 3000;
+          if (coming || echo) return;
+        }
         return this.#resize(W, H, true);
       }
       case 'n': {
@@ -134,7 +190,7 @@ export class LiveSession {
     }
   }
 
-  async #hello(ver, W, H) {
+  async #hello(ver, W, H, K) {
     if (ver !== 1) return this.#status(`unsupported protocol version ${ver}`);
     // The project re-sends `h` every ~3 s until it got a frame: ignore repeats while our first frame is outstanding.
     if (this.started && W === this.W && H === this.H && (this.seq === 0 || this.inFlight)) return;
@@ -142,11 +198,19 @@ export class LiveSession {
     if (restart) {
       // Project restarted (green flag again): it counts frames from 0 and has an empty pen layer.
       this.seq = 0;
-      this.inFlight = 0;
-      this.queue = [];
+      this.acked = 0;
+      this.fullEndSeq = 0;
+      this.#dropQueue();
       this.#clearSettle();
       clearTimeout(this.ackTimer);
+      this.ackTimer = null;
+      // The project took `last` from the cloud `seq` when it started, which still holds the old run's number. Say "0" first so a
+      // frame numbered 1 can never look like "no news" (old seq was 1). A ring project understands "seq went back" (it starts
+      // counting again); an old single-slot project would redraw its stale f0, so it is not told.
+      if (K > 1) this.conn.send([['☁ seq', '0']]);
     }
+    // The ring size is the project's: it says how many slot variables (f0..) it has. Only change it when nothing is in flight.
+    if (!this.started || restart || !this.inFlight) this.K = Math.max(1, Math.min(MAX_RING, Number.isFinite(K) ? K : 1));
     await this.#resize(W, H, true);
   }
 
@@ -170,11 +234,12 @@ export class LiveSession {
       this.W = this.session.W || W;
       this.H = this.session.H || H;
     }
-    // Drop what has not been written yet, but do NOT forget the frame that is already in flight (a resize used to zero
-    // `inFlight` and write the next frame at once: the project then saw a seq jump, asked for yet another full frame, and
-    // a toggle turned into a storm of full repaints in which stale old-size frames could land after the switch).
-    // The full frame at the new size simply waits for the ack of the one in flight (or the ack timeout).
-    this.queue = [];
+    // Drop what has not been written yet, but do NOT forget the frames that are already in flight (a resize used to zero
+    // the in-flight state and write the next frame at once: the project then saw a seq jump, asked for yet another full
+    // frame, and a toggle turned into a storm of full repaints in which stale old-size frames could land after the switch).
+    // The project draws the frames in flight in order and the full frame at the new size follows them, as soon as the
+    // window has room (or after the ack timeout).
+    this.#dropQueue();
     this.#clearSettle();
     if (full) this.forceFull = true;
     this.sizeMismatches = 0;
@@ -192,11 +257,19 @@ export class LiveSession {
   // ------------------------------------------------------------------ downstream frames
 
   #pump() {
-    if (this.closed || !this.started || this.inFlight) return;
-    if (this.queue.length) return this.#sendNext(this.queue.shift());
-    if (this.needCapture && !this.capturing) return void this.#capture(); // real changes always pre-empt the settle pass
+    if (this.closed || !this.started) return;
+    // 1. write what is waiting, as far as the window allows (the window opens with every ack)
+    while (this.queue.length && this.#hasRoom()) this.#sendNext(this.queue.shift(), true);
+    if (this.queue.length) return; // window full: nothing newer may be captured until this has gone out (no backlog)
+    // 2. look at the page again, even with frames in flight (that is the pipelining): the diff is against `sent`. Only while the
+    //    window has room, so the result can go out the moment it is ready: a diff captured while the window is full would sit in
+    //    `queue` until the next ack and be that much staler than a capture started at the ack (measured: same frame rate, higher
+    //    latency). With a one-frame window (old project) this is exactly "capture after the ack".
+    if (this.needCapture && !this.capturing && (this.#hasRoom() || this.speculate)) return void this.#capture(); // real changes always pre-empt the settle pass
     if (this.capturing) return;
-    if (this.refineQueue.length) return this.#sendNext(this.refineQueue.shift());
+    // 3. idle: the settle pass
+    while (this.refineQueue.length && this.#hasRoom()) this.#sendNext(this.refineQueue.shift(), false);
+    if (this.refineQueue.length) return;
     this.#scheduleSettle();
   }
 
@@ -250,7 +323,7 @@ export class LiveSession {
     if (this.settleMs <= 0 || !this.touchedAny || this.settleTimer) return;
     this.settleTimer = setTimeout(() => {
       this.settleTimer = null;
-      if (this.closed || this.inFlight || this.queue.length || this.needCapture || this.capturing) return;
+      if (this.closed || this.inFlight || this.queue.length || this.needCapture || this.capturing) return; // idle = everything acked
       this.#buildRefine();
       this.#pump();
     }, this.settleMs);
@@ -319,8 +392,11 @@ export class LiveSession {
       const runs = full ? fullFrameRuns(shot.rgb, this.W, this.H) : diffToRuns(this.sent, shot.rgb, this.W, this.H);
       if (full || runs.length) {
         const payloads = encodeFrames({ W: this.W, H: this.H, runs, clear: full });
-        this.queue.push(...payloads);
-        if (full) this.lastFullAt = Date.now();
+        this.queue.push(...payloads); // `queue` was empty: a capture only starts when nothing is waiting
+        if (full) {
+          this.lastFullAt = Date.now();
+          this.fullQueued = payloads.length;
+        }
         const prevPicture = this.sent;
         this.sent = shot.rgb;
         this.forceFull = false;
@@ -340,31 +416,26 @@ export class LiveSession {
     }
   }
 
-  #sendNext(payload) {
+  #sendNext(payload, fromQueue) {
     clearTimeout(this.settleTimer);
     this.settleTimer = null;
     this.seq++;
-    this.inFlight = this.seq;
+    if (fromQueue && this.fullQueued > 0 && --this.fullQueued === 0) this.fullEndSeq = this.seq;
     this.stats.frames++;
     this.stats.digits += payload.length;
-    this.conn.send([['☁ f0', payload], ['☁ seq', this.seq]]); // f0 first, seq LAST, one WebSocket frame
-    clearTimeout(this.ackTimer);
-    this.ackTimer = setTimeout(() => {
-      // The project never acked (stalled, throttled, or lost). Start over with a full frame.
-      this.log(`no ack for frame ${this.inFlight}, resending a full frame`);
-      this.inFlight = 0;
-      this.queue = [];
-      this.#clearSettle();
-      this.forceFull = true;
-      this.needCapture = true;
-      this.#pump();
-    }, this.ackTimeoutMs);
+    this.stats.maxInFlight = Math.max(this.stats.maxInFlight, this.inFlight);
+    // Frame n lives in slot n mod K until it is acked. Slot variable FIRST, seq LAST, one WebSocket frame: the project
+    // applies all updates of one frame in a single task, so it never sees a new seq with an old slot.
+    const slot = this.K > 1 ? this.seq % this.K : 0;
+    this.conn.send([[`☁ f${slot}`, payload], ['☁ seq', this.seq]]);
+    this.#armAckTimer();
   }
 
   close() {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.ackTimer);
+    this.ackTimer = null;
     clearTimeout(this.settleTimer);
     for (const t of this.laterTimers) clearTimeout(t);
     this.session?.close('connection closed').catch?.(noop);

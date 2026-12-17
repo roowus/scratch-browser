@@ -1,0 +1,11 @@
+4 sessions, 40 s each, page repaints ~all pixels every 400 ms
+| config | negotiated ws extension | server node RSS MB: start / median 2nd half / peak / after close | whole tree peak MB | frames (all sessions) | text MB to clients (uncompressed) | server node CPU % | chromium CPU % |
+|---|---|---|---|---|---|---|---|
+| off | (none) | 180 / 475 / 513 / 421 | 2417 | 278 | 216.3 | 47 | 73 |
+| deflate | permessage-deflate | 180 / 483 / 530 / 462 | 2424 | 365 | 285.2 | 78 | 86 |
+| screencast | (none) | 181 / 511 / 575 / 527 | 2491 | 543 | 423.6 | 81 | 86 |
+| deflate+screencast | permessage-deflate | 180 / 500 / 548 / 490 | 2442 | 426 | 330.8 | 86 | 89 |
+| off | (none) | 179 / 473 / 527 / 521 | 2413 | 349 | 272.7 | 56 | 93 |
+| deflate | permessage-deflate | 174 / 508 / 541 / 486 | 2419 | 356 | 278.1 | 78 | 88 |
+| screencast | (none) | 179 / 517 / 590 / 479 | 2547 | 566 | 441.8 | 82 | 94 |
+| deflate+screencast | permessage-deflate | 180 / 516 / 558 / 545 | 2526 | 463 | 360.4 | 90 | 91 |

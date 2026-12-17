@@ -87,7 +87,7 @@ export function makeScene(W, H) {
 }
 
 // ---------------------------------------------------------------------------------------------- upstream decoding
-const ARGC = { h: 3, a: 1, n: 1, c: 2, s: 3, k: 1, t: 1, b: 0, f: 0, r: 0, x: 2 };
+const ARGC = { h: 4, a: 1, n: 1, c: 2, s: 3, k: 1, t: 1, b: 0, f: 0, r: 0, x: 3 }; // h: ver,W,H,K   x: W,H,last (an old project sends fewer)
 /** Parse an `in` value (docs/protocol.md "Upstream events"): "id,type,arg...¦id,type..." */
 export function parseIn(value) {
   const out = [];
@@ -118,6 +118,7 @@ export function parseIn(value) {
 }
 
 // ---------------------------------------------------------------------------------------------- fake server
+/** Speaks the ring-buffer protocol (docs/protocol.md): K slots announced by the project's `h`, at most K-1 frames unacked, frame n in slot n mod K. */
 export class FakeServer {
   constructor({ autoFrame = true, sceneFn = makeScene } = {}) {
     this.autoFrame = autoFrame; // answer h / x with a full frame
@@ -127,6 +128,8 @@ export class FakeServer {
     this.highest = 0;
     this.seq = 0;
     this.acked = 0;
+    this.K = 1; // ring slots, from the project's hello
+    this.maxUnacked = 0; // most frames ever unacked at once
     this.conn = null;
     this.connections = 0;
     this.viewport = null;
@@ -158,7 +161,8 @@ export class FakeServer {
   #handle(ev) {
     if (ev.type === 'a') this.acked = Math.max(this.acked, Number(ev.args[0]));
     if (ev.type === 'h' || ev.type === 'x') {
-      const [W, H] = ev.type === 'h' ? ev.args.slice(1).map(Number) : ev.args.map(Number);
+      const [W, H] = ev.type === 'h' ? ev.args.slice(1, 3).map(Number) : ev.args.slice(0, 2).map(Number);
+      if (ev.type === 'h') this.K = Number(ev.args[3] ?? 1);
       this.viewport = { W, H };
       if (this.autoFrame) this.sendFull().catch(() => {});
     }
@@ -166,8 +170,17 @@ export class FakeServer {
   setStatus(text) {
     this.conn.send([['☁ st', text]]);
   }
-  /** Send `raster` (W*H*3) as a frame; `clear` => full frame with flag bit0, otherwise only changed pixels. */
-  async sendRaster(raster, { W, H, clear = false, waitAck = true, seq } = {}) {
+  /** Frames we may have unacked: K-1 with a ring, 1 without. */
+  get window() {
+    return Math.max(1, this.K - 1);
+  }
+  /**
+   * Send `raster` (W*H*3) as a frame; `clear` => full frame with flag bit0, otherwise only changed pixels.
+   * Before writing it waits for room in the window (`waitRoom`; not when `seq` is forced, which simulates a broken server), after
+   * writing it waits for the ack of that frame (`waitAck`, default; false = pipelined).
+   */
+  async sendRaster(raster, { W, H, clear = false, waitAck = true, waitRoom = true, seq } = {}) {
+    if (waitRoom && seq === undefined) await this.waitFor(() => this.seq - this.acked < this.window, 20000, 'room in the window');
     W ??= this.viewport.W;
     H ??= this.viewport.H;
     const prev = clear ? null : this.sent;
@@ -177,7 +190,8 @@ export class FakeServer {
     this.seq = mySeq;
     this.sent = Buffer.from(raster);
     this.sentFrames.push({ seq: mySeq, digits: payload.length, clear });
-    this.conn.send([['☁ f0', payload], ['☁ seq', mySeq]]);
+    this.conn.send([[`☁ f${this.K > 1 ? mySeq % this.K : 0}`, payload], ['☁ seq', mySeq]]);
+    this.maxUnacked = Math.max(this.maxUnacked, mySeq - this.acked);
     if (waitAck) await this.waitFor(() => this.acked >= mySeq, 20000, `ack of seq ${mySeq}`);
     return mySeq;
   }

@@ -1,0 +1,23 @@
+import { launch, newPage, startFixtures, sleep, decode } from './lib.mjs';
+const fx = await startFixtures();
+const b = await launch();
+const { page, cdp, context } = await newPage(b);
+await page.goto(fx.base + '/probe');
+const st = async (label) => {
+  await sleep(250);
+  const r = await cdp.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true, fromSurface: true, captureBeyondViewport: false });
+  const d = await decode(Buffer.from(r.data, 'base64'));
+  const p = await page.evaluate(() => ({ iw: innerWidth, ih: innerHeight, dpr: +devicePixelRatio.toFixed(3) }));
+  const s = await page.screenshot({ type: 'png' }); const ds = await decode(s);
+  console.log(label.padEnd(44), `cdpshot ${d.W}x${d.H}`, `pwshot ${ds.W}x${ds.H}`, JSON.stringify(p), 'pw', JSON.stringify(page.viewportSize()));
+};
+const O = (w, h, d = 1) => cdp.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: d, mobile: false });
+await O(520, 410, 2); await st('g. cdp 520x410@2');
+await page.setViewportSize({ width: 700, height: 450 }); await st('h1. pw 700x450');
+await page.setViewportSize({ width: 600, height: 402 }); await st('h2. pw 600x402');
+await O(520, 410, 2); await st('h3. cdp again');
+await page.setViewportSize({ width: 640, height: 480 }); await st('h4. pw 640x480');
+await page.setViewportSize({ width: 520, height: 410 }); await O(520, 410, 2); await st('j. pw 520x410 then cdp @2 (recommended order)');
+await page.reload(); await st('j2. reload');
+await page.goto(fx.base + '/probe?3'); await st('j3. goto');
+await b.close(); await fx.close();
