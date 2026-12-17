@@ -391,7 +391,7 @@ test('a hello that announces more slots than the cloud allows is clamped, an inv
   assert.equal(t.frames.length, 0, 'an unparsable K drops the whole hello');
   t.send(`h,1,${W},${H},99`);
   await t.until(() => t.frames.length === 1);
-  assert.equal(t.live().K, 7, 'f0..f6 + seq + ev + st = 10 cloud variables');
+  assert.equal(t.live().K, 6, 'f0..f5 + seq + ev + evk + st = 10 cloud variables (v1.3 added evk)');
   assert.equal(t.frames[0].slot, 1);
   await teardown(t);
 });

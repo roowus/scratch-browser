@@ -59,6 +59,11 @@ export const EVENT_TYPES = {
   // page zoom in percent (Chrome presets 25..500); the server snaps to the view model's limits
   z: [{ name: 'percent', kind: INT, min: 25, max: 500 }],
   k: [{ name: 'key', kind: STR }],
+  // key down / key up (v1.3, games): hold a key instead of a press flash. Same key vocabulary as `k`.
+  // The server dedupes (kd while already down is a no-op, ku only for a held key) and releases every
+  // held key on resize, navigation and close, so a lost ku cannot stick.
+  kd: [{ name: 'key', kind: STR }],
+  ku: [{ name: 'key', kind: STR }],
   t: [{ name: 'text', kind: STR }],
   b: [],
   f: [],

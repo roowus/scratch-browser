@@ -156,6 +156,13 @@ test('mouse button events (d,x,y / u,x,y) parse like clicks and arrive in order 
   assert.equal(parseUpstream('11,d,5').events.length, 0, 'missing coordinate drops the event');
 });
 
+test('key down / up events (kd,ku) parse with the same key vocabulary as k; garbage is dropped', () => {
+  const evs = parseUpstream('20,kd,a¦21,kd,left arrow¦22,kd,!¦23,ku,a¦24,ku,shift').events;
+  assert.deepEqual(evs.map((e) => [e.type, ...e.args]), [['kd', 'a'], ['kd', 'left arrow'], ['kd', '!'], ['ku', 'a'], ['ku', 'shift']]);
+  assert.equal(parseUpstream('25,kd').events.length, 0, 'missing key drops the event');
+  assert.deepEqual(parseUpstream('26,ku,a,b').events[0].args, ['a,b'], 'the last argument keeps its commas (like k): the session maps it to null');
+});
+
 test('zoom event (z,percent) parses, rounds and clamps to 25..500', () => {
   assert.deepEqual(parseEvent('3,z,150'), ev(3, 'z', 150));
   assert.deepEqual(parseEvent('3,z,66.7').args, [67]);

@@ -13,6 +13,7 @@ value we send is a **string**. The server has one private session per connection
 | `☁ f0`, `☁ f1`, `☁ f2` | server -> project | the K = 3 frame slots: frame `n` is written to `f<n mod 3>` (digits only, see "Frame payload") |
 | `☁ seq` | server -> project | frame number, integer >= 1, increments by 1 per frame |
 | `☁ ev` | project -> server | upstream event list (see "Upstream events") |
+| `☁ evk` | project -> server | KEY events only (kd / ku), same format as `ev` (see "Key input") |
 | `☁ st` | server -> project | status text for the UI (page title / URL / "loading...") |
 
 A slot variable and `☁ seq` are always sent in the SAME WebSocket frame, the slot FIRST and `☁ seq` LAST (`CloudConnection.send` does this).
@@ -140,7 +141,9 @@ event := id "," type ( "," arg )*
 | `u` | `x`,`y` | mouse button UP at scene pixel (x,y) |
 | `z` | `percent` | page zoom, Chrome-style: 25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500 (see "View: resolution and zoom") |
 | `s` | `x`,`y`,`dy` | scroll wheel at (x,y), `dy` pixels (positive = down) |
-| `k` | `key` | key press; `key` is a Scratch key name (`a`, `enter`, `backspace`, `up arrow`, `space`, ...) |
+| `k` | `key` | key PRESS (down+up at once); `key` is a Scratch key name (`a`, `enter`, `backspace`, `up arrow`, `space`, ...). Only used when a held key cannot express the press (see "Key input") |
+| `kd` | `key` | key DOWN (held); games hold keys (Right + Space) |
+| `ku` | `key` | key UP (release of a held key) |
 | `t` | `text` | type this text into the focused element (from `ask`) |
 | `b` | | back |
 | `f` | | forward |
@@ -179,6 +182,20 @@ docs/view-model.md):
   (flags bit0). Scroll deltas `s,x,y,dy` stay in scene px and are converted with scrollSceneToCss.
 - Project UI: Small/Full is a two-segment switch with the ACTIVE size filled (clicking the active segment does nothing), and a zoom
   group `-` `<percent>` `+` (click the percent to reset to 100).
+
+## Key input (v1.3)
+
+A plain key press sends `kd,<key>` on the down edge and `ku,<key>` on the up edge, so a game can hold SEVERAL keys at once.
+Key events travel in `☁ evk` (a separate rolling list of 8) so a burst of mouse/ack events in `ev` can never evict a `ku` and
+leave a key stuck down; ids are one global sequence across `ev` and `evk`, and the server de-duplicates across both.
+- `key` vocabulary = Scratch key names; SHIFT is tracked as its own key (`kd,shift`). The project polls `key_pressed()` for every
+  tracked key each pass; the hats and the poll share the edge state so each press yields exactly one kd and one ku.
+- Shift-held letter/symbol presses still send one `k,<produced character>` (the produced-character rule of v1.2), not kd/ku of the
+  bare key; Ctrl-held presses are ignored; up arrow / down arrow / page up / page down remain SCROLL (`s`) only.
+- Server: `kd` while already down is a no-op, `ku` releases only a held key, and ALL held keys are released on resize, navigation
+  and session close (a lost `ku` must not stick). No hold timeout: long holds are the point. kd/ku run on the same queue as the
+  mouse events (never behind a slow navigation).
+- `k` remains valid (= down+up at once) for callers that do not track releases.
 
 ## Status (`☁ st`)
 

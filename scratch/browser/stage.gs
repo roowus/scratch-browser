@@ -3,12 +3,15 @@ costumes "blank.svg";
 # Cloud variables, see docs/protocol.md. All of them must be READ somewhere or goboscript deletes them.
 #   f0, f1, f2, seq, st : server -> project. f0..f2 are the RING_K = 3 frame slots (frame n lives in f<n mod 3>)
 #   ev                  : project -> server (named `ev` because `in` is a goboscript keyword)
-# Scratch allows 10 cloud variables per project; this is 6 (the ring can grow to 7 slots).
+#   evk                 : project -> server, ONLY the key down / up events (kd / ku) in their own rolling list,
+#                         so a burst of other events can never evict a `ku` and leave a key stuck down
+# Scratch allows 10 cloud variables per project; this is 7 (the ring can grow to 6 slots).
 cloud f0;
 cloud f1;
 cloud f2;
 cloud seq;
 cloud ev;
+cloud evk;
 cloud st;
 
 # "when stage clicked" is event driven, so very short clicks are never missed (polling mouse_down() can miss them). It handles the

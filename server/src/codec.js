@@ -18,11 +18,23 @@
 // Cost per run is 12 digits plus 17 per colour group, so noisy/gradient content is mostly group headers.
 
 export const PROTOCOL_VERSION = 1;
-export const MAX_PAYLOAD_DIGITS = 1_000_000;
+// One cloud variable value per frame. 1,000,000 was the old value (a scroll at 960x672 splits
+// into 3 payloads and the project draws each as it arrives: the visible "bands"). The real
+// TurboWarp player accepts far bigger values (verified up to 3,000,000 digits, one WebSocket
+// message, stage drawn: tools/e2e/payload.test.mjs), and 3M is one whole-page update at any
+// realistic scene size, so one logical update = one frame = drawn atomically.
+export const MAX_PAYLOAD_DIGITS = 3_000_000;
 export const MAX_DIMENSION = 9999;
 export const MAX_GROUP_RECTS = 99999;
 export const MAX_RGB = 0xffffff;
 export const FLAG_CLEAR = 1;
+// PROPOSAL (docs/high-motion.md, "frame groups", not yet in docs/protocol.md): bit1 (value 2)
+// on the LAST payload of one logical update means "draw now". A project that knows the bit
+// defers drawing every payload of the batch until it arrives, so an update that still splits
+// never shows its earlier frames as a partial repaint (bands). Servers that do not set it and
+// projects that ignore it behave exactly as today.
+export const FLAG_BATCH_END = 2;
+export const FLAG_KNOWN = FLAG_CLEAR | FLAG_BATCH_END;
 export const HEADER_DIGITS = 10;
 export const GROUP_HEADER_DIGITS = 17; // rgb(8) h(4) n(5)
 export const RECT_DIGITS = 12; // x(4) y(4) w(4)
@@ -39,14 +51,18 @@ for (let i = 0; i < 10000; i++) P4[i] = String(i).padStart(4, '0');
  * the result is split into several payloads so that none exceeds `maxDigits`. Every payload is a
  * complete valid frame; only the first one carries the clear flag.
  *
+ * With `endOfBatch` (frame-group proposal, FLAG_BATCH_END) the LAST payload emitted also carries
+ * flags bit1 ("this was the last frame of the update; draw now"). Projects that ignore bit1 are
+ * unaffected; `refdecode` accepts and ignores it.
+ *
  * An empty `runs` with `clear=false` returns `[]` (nothing to send); with `clear=true` it returns
  * a single header-only payload.
  *
- * @param {{W:number,H:number,runs:{x:number,y:number,w:number,rgb:number}[],clear?:boolean,maxDigits?:number}} o
+ * @param {{W:number,H:number,runs:{x:number,y:number,w:number,rgb:number}[],clear?:boolean,maxDigits?:number,endOfBatch?:boolean}} o
  * @returns {string[]}
  * @throws {RangeError} on invalid sizes, runs outside the scene, w<1, rgb out of range
  */
-export function encodeFrames({ W, H, runs, clear = false, maxDigits = MAX_PAYLOAD_DIGITS }) {
+export function encodeFrames({ W, H, runs, clear = false, maxDigits = MAX_PAYLOAD_DIGITS, endOfBatch = false }) {
   if (!Number.isInteger(W) || !Number.isInteger(H) || W < 1 || H < 1 || W > MAX_DIMENSION || H > MAX_DIMENSION) {
     throw new RangeError(`scene size must be 1..${MAX_DIMENSION}, got ${W}x${H}`);
   }
@@ -79,7 +95,7 @@ export function encodeFrames({ W, H, runs, clear = false, maxDigits = MAX_PAYLOA
     gid[k] = g;
   }
 
-  if (count === 0) return clear ? [header(W, H, FLAG_CLEAR)] : [];
+  if (count === 0) return clear ? [header(W, H, FLAG_CLEAR | (endOfBatch ? FLAG_BATCH_END : 0))] : [];
 
   // Pass 2: counting sort of run indices by group id (stable => scanline order kept inside a group).
   const G = groupColours.length;
@@ -122,8 +138,14 @@ export function encodeFrames({ W, H, runs, clear = false, maxDigits = MAX_PAYLOA
       pos += n;
     }
   }
+  if (endOfBatch) parts[0] = withFlag(parts[0], FLAG_BATCH_END);
   payloads.push(parts.join(''));
   return payloads;
+}
+
+/** flags live in header digit 10 (index 9): OR `flag` into an existing header string. */
+function withFlag(hdr, flag) {
+  return hdr.slice(0, 9) + String(Number(hdr[9]) | flag);
 }
 
 function header(W, H, flags) {

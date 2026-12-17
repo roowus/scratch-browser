@@ -167,6 +167,30 @@ bt('type and press go to the focused input', async (t) => {
   assert.equal(await waitFor(() => s.page.title()).then((x) => x.startsWith('typed:')), true);
 });
 
+bt('keyDown / keyUp hold keys (two at once); a lone ku is a no-op; navigation releases what is held', async (t) => {
+  const s = await open(t);
+  await s.navigate(fixture.base + '/keys');
+  const heldText = async () => (await s.page.$('#held')).textContent();
+  // two keys down at the same time, like a game (Right + Space)
+  assert.equal(await s.keyDown('right arrow'), true);
+  assert.equal(await s.keyDown('space'), true);
+  await waitFor(async () => (await heldText()) === 'held: ,ArrowRight');
+  // duplicate kd is a no-op; a lone ku (already up) changes nothing
+  assert.equal(await s.keyDown('right arrow'), true);
+  assert.equal(await s.keyUp('right arrow'), true);
+  assert.equal(await s.keyUp('right arrow'), true);
+  await waitFor(async () => (await heldText()) === 'held: ');
+  assert.equal(await s.keyDown('no such key'), false, 'unknown key names are refused');
+  assert.equal(await s.keyUp('no such key'), false);
+  // a navigation releases every held key: the next page must not see a stuck key
+  assert.equal(await s.keyDown('a'), true);
+  await waitFor(async () => (await heldText()).length > 6);
+  const r = await s.navigate(fixture.base + '/keys?second');
+  assert.equal(r.ok, true, r.error);
+  await waitFor(() => s.status().startsWith('Keys'));
+  assert.equal(await s.page.evaluate(() => document.getElementById('held').textContent), 'held:', 'the new page starts with no key held');
+});
+
 bt('emits debounced dirty events after navigation and input', async (t) => {
   const s = await open(t, { debounceMs: 30 });
   let n = 0;

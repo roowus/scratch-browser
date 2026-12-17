@@ -16,12 +16,12 @@
 
 import { BrowserSession } from './session.js';
 import { diffToRuns, fullFrameRuns } from './diff.js';
-import { encodeFrames } from './codec.js';
+import { encodeFrames, MAX_PAYLOAD_DIGITS } from './codec.js';
 import { EventDeduper, parseUpstream } from './events.js';
 
 const noop = () => {};
 const SETTLE_MIN_DELTA = 62; // per channel, 0..255
-const MAX_RING = 7; // cloud variables are limited to 10 per project: f0..f{K-1} + seq + ev + st
+const MAX_RING = 6; // cloud variables are limited to 10 per project: f0..f{K-1} + seq + ev + evk + st (v1.3 added evk)
 
 export class LiveSession {
   /**
@@ -53,6 +53,8 @@ export class LiveSession {
     this.viewGen = 0; // bumped before and after every view change: a screenshot that spans one is never used
     this.speculate = opts.speculate ?? false; // capture even when the window is full (the diff then waits, stale, for the next ack)
     this.maxWindow = Math.max(1, opts.maxWindow ?? MAX_RING); // cap on unacked frames, whatever the project's ring (1 = no pipelining)
+    this.maxDigits = opts.maxPayloadDigits ?? MAX_PAYLOAD_DIGITS; // per-frame payload budget (one scroll fits ONE frame at 3M)
+    this.frameGroups = opts.frameGroups ?? false; // PROPOSAL (docs/high-motion.md): mark the last payload of an update so the project can defer drawing until it (atomic updates even when a batch splits)
     this.K = 1; // ring slots the project has (its `h` event says; a project that does not say has only f0)
     this.seq = 0; // last frame number written
     this.acked = 0; // highest cumulative ack (the project drew every frame up to here)
@@ -76,13 +78,14 @@ export class LiveSession {
     this.settleTimer = null;
     this.chain = Promise.resolve();
     this.resizeChain = Promise.resolve(); // resizes and zoom changes run in order among themselves but never wait behind a slow navigation
-    this.mouseQueue = []; // d / m / u in order, on their own queue (never behind a navigation); a pending `m` is replaced by a newer one
+    this.mouseQueue = []; // d / m / u / kd / ku in order, on their own queue (never behind a navigation); a pending `m` is replaced by a newer one
     this.mouseBusy = false;
+    this.evHigh = { ev: 0, evk: 0 }; // highest event id seen per upstream variable (restart detection, see #onEvents)
     this.resetSeq = false;
     this.stats = { frames: 0, digits: 0, captures: 0, maxInFlight: 0 };
 
-    conn.on('ready', () => conn.send([['☁ f0', '0'], ['☁ seq', '0'], ['☁ ev', ''], ['☁ st', 'waiting for the project...']]));
-    conn.on('set', (name, value) => name === '☁ ev' && this.#onEvents(value));
+    conn.on('ready', () => conn.send([['☁ f0', '0'], ['☁ seq', '0'], ['☁ ev', ''], ['☁ evk', ''], ['☁ st', 'waiting for the project...']]));
+    conn.on('set', (name, value) => (name === '☁ ev' || name === '☁ evk') && this.#onEvents(value, name === '☁ evk' ? 'evk' : 'ev'));
     conn.on('close', () => this.close());
   }
 
@@ -102,18 +105,31 @@ export class LiveSession {
 
   // ------------------------------------------------------------------ upstream events
 
-  #onEvents(value) {
+  // Two upstream variables carry events (v1.3): `☁ ev` is everything (mouse, acks, navigation, ...) and `☁ evk`
+  // holds ONLY kd / ku in their own rolling list, so a burst of other events can never evict a `ku` and stick a
+  // key down (the general list would drop its oldest entry; TurboWarp sends only the newest value of a variable).
+  // Event ids are one global sequence across both. Restart detection ("ids went back to 1") compares each variable
+  // against its own high-water mark: a variable whose newest snapshot carries no new events sits BELOW the global
+  // highest id all the time, which must not look like a restart.
+  #onEvents(value, src = 'ev') {
     if (this.closed) return;
     const parsed = parseUpstream(value);
     const maxId = parsed.events.reduce((m, e) => Math.max(m, e.id), 0);
     // Snapshots only ever grow in id. A snapshot whose highest id is LOWER than what we have processed means the
-    // project restarted (ids count from 1 again), so forget the old ids.
-    const restarted = maxId > 0 && maxId < this.deduper.highest;
+    // project restarted (ids count from 1 again), so forget the old ids. The OTHER variable then also counts from 1:
+    // lower its high-water mark too, or its first write of the new run would look like yet another restart.
+    const restarted = maxId > 0 && maxId < this.evHigh[src];
+    if (restarted) {
+      this.evHigh.ev = Math.min(this.evHigh.ev, maxId);
+      this.evHigh.evk = Math.min(this.evHigh.evk, maxId);
+    } else {
+      this.evHigh[src] = Math.max(this.evHigh[src], maxId);
+    }
     if (restarted) this.deduper.reset();
     for (const ev of this.deduper.filter(parsed)) {
       if (restarted && ev.type === 'h') ev.restarted = true; // ids went back to 1: this hello is a project restart, not a keep-alive
       if (ev.type === 'a') this.#onAck(Number(ev.args[0])); // never queue acks behind slow page actions
-      else if ((ev.type === 'd' || ev.type === 'm' || ev.type === 'u') && this.started) this.#enqueueMouse(ev);
+      else if ((ev.type === 'd' || ev.type === 'm' || ev.type === 'u' || ev.type === 'kd' || ev.type === 'ku') && this.started) this.#enqueueMouse(ev);
       else if ((ev.type === 'x' || ev.type === 'z') && this.started) this.resizeChain = this.resizeChain.then(() => this.#handle(ev)).catch((e) => this.log('event error', ev.type, e?.message)); // not behind a navigation
       else this.chain = this.chain.then(() => this.#handle(ev)).catch((e) => this.log('event error', ev.type, e?.message));
     }
@@ -224,6 +240,10 @@ export class LiveSession {
         if (/^[A-Z]$/.test(key)) return this.session?.type(key);
         return this.session?.press(key);
       }
+      case 'kd':
+        return this.session?.keyDown(String(a[0]));
+      case 'ku':
+        return this.session?.keyUp(String(a[0]));
       case 't':
         return this.session?.type(String(a[0]));
       case 'b':
@@ -471,7 +491,7 @@ export class LiveSession {
     }
     touched.fill(0);
     if (!runs.length) return;
-    this.refineQueue = encodeFrames({ W, H, runs, clear: false });
+    this.refineQueue = encodeFrames({ W, H, runs, clear: false, maxDigits: this.maxDigits, endOfBatch: this.frameGroups });
     this.log(`settle: ${runs.length} runs -> ${this.refineQueue.length} frame(s)`);
   }
 
@@ -511,7 +531,7 @@ export class LiveSession {
       const full = this.forceFull || !this.sent || this.sent.length !== shot.rgb.length;
       const runs = full ? fullFrameRuns(shot.rgb, this.W, this.H) : diffToRuns(this.sent, shot.rgb, this.W, this.H);
       if (full || runs.length) {
-        const payloads = encodeFrames({ W: this.W, H: this.H, runs, clear: full });
+        const payloads = encodeFrames({ W: this.W, H: this.H, runs, clear: full, maxDigits: this.maxDigits, endOfBatch: this.frameGroups });
         this.queue.push(...payloads); // `queue` was empty: a capture only starts when nothing is waiting
         if (full) {
           this.lastFullAt = Date.now();

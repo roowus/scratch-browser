@@ -186,9 +186,10 @@ test('edge: more than 99999 runs of one colour split into several groups', () =>
   const runs = [];
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x += 2) runs.push({ x, y, w: 1, rgb: 0x123456 });
   assert.ok(runs.length > MAX_GROUP_RECTS);
-  const payloads = encodeFrames({ W, H, runs });
-  // 150000 * 12 + groups ~ 1.8M digits -> two payloads
+  const payloads = encodeFrames({ W, H, runs, maxDigits: 1_000_000 });
+  // 150000 * 12 + groups ~ 1.8M digits -> two payloads at a 1M budget (the 3M default fits it in one)
   assert.equal(payloads.length, 2);
+  assert.equal(encodeFrames({ W, H, runs }).length, 1); // the default 3M budget holds this whole scene
   const rects = payloads.flatMap((p) => decodeFrame(p).rects);
   assert.equal(rects.length, runs.length);
   rects.forEach((r, i) => assert.deepEqual([r.x, r.y, r.w], [runs[i].x, runs[i].y, 1]));
@@ -254,7 +255,7 @@ test('decoder rejects malformed payloads', () => {
     'non-digit': good.slice(0, 30) + 'x' + good.slice(31),
     'separator': good.slice(0, 30) + ',' + good.slice(31),
     'zero W': '1000000041',
-    'unknown flag': good.slice(0, 9) + '2' + good.slice(10),
+    'unknown flag': good.slice(0, 9) + '4' + good.slice(10), // bit2+ is unknown; bit1 (batch end) is known
     'rect outside (x+w)': good.slice(0, -12) + '000900020003',
     'rect outside (y)': good.slice(0, -12) + '000100040003',
     'w = 0': good.slice(0, -12) + '000100020000',

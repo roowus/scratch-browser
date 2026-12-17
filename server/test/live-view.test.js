@@ -71,6 +71,8 @@ class FakeSession extends EventEmitter {
     this.calls.push([kind, x, y, Date.now()]);
     if (this.mouseDelay) await new Promise((r) => setTimeout(r, this.mouseDelay));
   }
+  async keyDown(k) { this.calls.push(['keyDown', k, Date.now()]); }
+  async keyUp(k) { this.calls.push(['keyUp', k, Date.now()]); }
   async click(x, y) { this.calls.push(['click', x, y]); }
   async scroll(x, y, dy) { this.calls.push(['scroll', x, y, dy]); }
   async close() { this.emit('close'); }
@@ -92,11 +94,17 @@ async function setup(liveOpts = {}) {
   const seqs = []; // every seq value written to the project, including the 0 that announces a restart
   let evId = 0;
   const events = [];
+  const kevents = []; // the project's second upstream variable carries ONLY kd / ku (v1.3), ids from the same sequence
   let autoAck = false;
   const send = (...evs) => {
     for (const e of evs) events.push(`${++evId},${e}`);
     ws.send(JSON.stringify({ method: 'set', name: '☁ ev', value: events.slice(-8).join('¦') }) + '\n');
   };
+  const sendk = (...evs) => {
+    for (const e of evs) kevents.push(`${++evId},${e}`);
+    ws.send(JSON.stringify({ method: 'set', name: '☁ evk', value: kevents.slice(-8).join('¦') }) + '\n');
+  };
+  const rewritek = () => ws.send(JSON.stringify({ method: 'set', name: '☁ evk', value: kevents.slice(-8).join('¦') }) + '\n'); // the SAME snapshot again
   ws.on('message', (data) => {
     let seq = null;
     const upd = {};
@@ -123,9 +131,10 @@ async function setup(liveOpts = {}) {
     }
   };
   return {
-    fake, live: () => live, server, ws, frames, seqs, send, sleep, until, slots,
+    fake, live: () => live, server, ws, frames, seqs, send, sendk, rewritek, sleep, until, slots,
     autoAck: (v = true) => { autoAck = v; },
-    resetIds: () => { evId = 0; events.length = 0; },
+    // green flag: the project counts ids from 1 again and BOTH rolling lists are emptied (onflag deletes evq and evk_q)
+    resetIds: () => { evId = 0; events.length = 0; kevents.length = 0; },
   };
 }
 
@@ -295,6 +304,68 @@ test('mouse events do not wait behind a slow navigation, and a backlog of moves 
   const moves = kinds.filter((c) => c[0] === 'move');
   assert.equal(moves[moves.length - 1][1], 13, 'the newest move is never dropped');
   for (let i = 1; i < moves.length; i++) assert.ok(moves[i][1] > moves[i - 1][1], 'moves stay in order');
+  await teardown(t);
+});
+
+test('kd / ku reach the session in order, mixed with the mouse events, and never wait behind a navigation', async () => {
+  const t = await setup();
+  t.send(`h,1,${W},${H},1`);
+  await t.until(() => t.frames.length === 1);
+  t.fake.navDelay = 600;
+  t.send('n,example.com');
+  await t.sleep(30);
+  const t0 = Date.now();
+  t.sendk('kd,left arrow', 'kd,space'); // two keys down at once, like a game
+  t.send('d,1,1');
+  t.sendk('ku,left arrow');
+  t.send('u,2,2');
+  await t.until(() => t.fake.calls.some((c) => c[0] === 'keyUp'));
+  assert.ok(Date.now() - t0 < 500, 'the keys were not queued behind the navigation');
+  assert.ok(!t.fake.calls.some((c) => c[0] === 'navigate'), 'navigation still running');
+  await t.until(() => t.fake.calls.some((c) => c[0] === 'up'));
+  const kinds = t.fake.calls.filter((c) => ['keyDown', 'keyUp', 'down', 'up'].includes(c[0])).map((c) => c[0]);
+  assert.deepEqual(kinds, ['keyDown', 'keyDown', 'down', 'keyUp', 'up'], 'keys and mouse stay in order within themselves');
+  const keys = t.fake.calls.filter((c) => c[0] === 'keyDown' || c[0] === 'keyUp').map((c) => `${c[0]} ${c[1]}`);
+  assert.deepEqual(keys, ['keyDown left arrow', 'keyDown space', 'keyUp left arrow']);
+  await teardown(t);
+});
+
+test('kd / ku arrive from the evk variable; a stale evk snapshot (no new key events) is not a restart and dedupes', async () => {
+  const t = await setup();
+  t.send(`h,1,${W},${H},1`);
+  await t.until(() => t.frames.length === 1);
+  t.sendk('kd,a');
+  await t.until(() => t.fake.calls.some((c) => c[0] === 'keyDown'));
+  assert.deepEqual(t.fake.calls.find((c) => c[0] === 'keyDown').slice(0, 2), ['keyDown', 'a']);
+  // more `ev` traffic raises the global highest id far above evk's newest; a repeated evk snapshot then carries only
+  // old ids, which must be read as "no news" (dedupe), never as "the ids went back to 1" (a project restart)
+  t.send('a,1', 'b', 'f', 'r', 'k,x', 't,hello', 'n,example.com', 'z,150');
+  await t.sleep(150);
+  t.sendk('ku,a'); // evk's own newest id is now well below ev's
+  await t.until(() => t.fake.calls.some((c) => c[0] === 'keyUp'));
+  assert.deepEqual(t.fake.calls.find((c) => c[0] === 'keyUp').slice(0, 2), ['keyUp', 'a']);
+  await t.sleep(200);
+  t.rewritek(); // the same snapshot again: deduped, no second keyUp
+  await t.sleep(250);
+  assert.equal(t.fake.calls.filter((c) => c[0] === 'keyUp').length, 1);
+  await teardown(t);
+});
+
+test('a project restart (ids back to 1) is detected; the first write of the new run goes through on both variables', async () => {
+  const t = await setup();
+  t.send(`h,1,${W},${H},1`);
+  await t.until(() => t.frames.length === 1);
+  t.sendk('kd,q'); // some key traffic on evk first
+  await t.until(() => t.fake.calls.some((c) => c[0] === 'keyDown'));
+  t.send('a,1', 'b', 'f');
+  await t.sleep(100);
+  t.resetIds(); // green flag again: ids count from 1, the hello comes first (like the real project)
+  t.send(`h,1,${W},${H},1,100`); // the restart hello: zoom 100, must be treated as a restart (full frame, seq restart)
+  await t.until(() => t.frames.filter((f) => f.flags & 1).length === 2, 6000);
+  t.sendk('kd,a'); // the first key event of the new run, id 2 now: must arrive exactly once
+  await t.until(() => t.fake.calls.filter((c) => c[0] === 'keyDown').length === 2);
+  await t.sleep(300);
+  assert.equal(t.fake.calls.filter((c) => c[0] === 'keyDown' && c[1] === 'a').length, 1, 'no replay of old or duplicate kd');
   await teardown(t);
 });
 

@@ -17,6 +17,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const Packager = require('@turbowarp/packager');
+const JSZip = require('@turbowarp/jszip');
 
 const { values: opt } = parseArgs({
   options: {
@@ -29,6 +30,11 @@ const { values: opt } = parseArgs({
     fps: { type: 'string', default: '60' },
     hqpen: { type: 'boolean', default: false }, // normal pen by default, see scratch/browser/goboscript.toml
     'no-autoplay': { type: 'boolean', default: false },
+    // Path of an unsandboxed TurboWarp extension JS file to bake in (repeatable). The file is
+    // embedded as a data: URL in the sb3's extensionURLs, which the packaged player loads
+    // unsandboxed (getSandboxMode: () => 'unsandboxed', see docs/research-audio.md section 2).
+    // REPEATABLE: the type below is string, but multiple --extension flags are joined here.
+    extension: { type: 'string', multiple: true, default: [] },
     title: { type: 'string', default: 'Scratch Browser' },
   },
 });
@@ -37,7 +43,37 @@ if (!opt.sb3) {
   process.exit(2);
 }
 
-const loaded = await Packager.loadProject(fs.readFileSync(opt.sb3));
+// --extension <file> (repeatable): bake unsandboxed custom extensions into the sb3 by adding them
+// to project.json's `extensions` / `extensionURLs` (the TurboWarp sb3 extension mechanism -- the
+// packaged player loadExtensionURL()s every entry there, unsandboxed). The file is embedded as a
+// base64 data: URL, so the player works offline / from file://. goboscript's project.json has
+// trailing commas, so parse it leniently (eval, like TurboWarp's own loader tolerates them).
+function parseLenient(text) {
+  // eslint-disable-next-line no-new-func -- intentional: project.json may contain JS-style trailing commas
+  return new Function(`return (${text})`)();
+}
+
+async function withExtensions(sb3Buffer, extensionFiles) {
+  if (!extensionFiles.length) return sb3Buffer;
+  const zip = await JSZip.loadAsync(sb3Buffer);
+  const entry = zip.file('project.json');
+  if (!entry) throw new Error('sb3 has no project.json');
+  const proj = parseLenient(await entry.async('string'));
+  proj.extensions = [...(proj.extensions ?? [])];
+  proj.extensionURLs = { ...(proj.extensionURLs ?? {}) };
+  for (const file of extensionFiles) {
+    const source = fs.readFileSync(file, 'utf8');
+    const m = source.match(/getInfo[\s\S]{0,800}?id:\s*'([^']+)'/) ?? source.match(/id:\s*'([a-z0-9]+)'/i);
+    const id = m?.[1] ?? `customext${proj.extensions.length}`;
+    proj.extensions.push(id);
+    proj.extensionURLs[id] = `data:text/javascript;base64,${Buffer.from(source, 'utf8').toString('base64')}`;
+    console.log(`  extension: ${file} -> id "${id}" (data URL)`);
+  }
+  zip.file('project.json', JSON.stringify(proj));
+  return zip.generateAsync({ type: 'arraybuffer' });
+}
+
+const loaded = await Packager.loadProject(await withExtensions(fs.readFileSync(opt.sb3), opt.extension ?? []));
 const packager = new Packager.Packager();
 packager.project = loaded;
 const o = packager.options;

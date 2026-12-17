@@ -10,16 +10,18 @@ the page area starts at y = 48. The layout lives in ONE place, the lists `btn_x`
 |---|---|---|---|---|
 | 1 | `<` back | 6 | 32 | `b` |
 | 2 | `>` forward | 42 | 32 | `f` |
-| 3 | `R` reload | 78 | 32 | `r` |
-| 4 | URL / status field | 116 | 438 | opens the `ask` prompt, then `n,<text>`; shows `st` (51 chars) |
-| 5 | `Type` | 562 | 56 | `ask`, then `t,<text>` |
-| 6 | `^` scroll up | 626 | 32 | `s,x,y,-100` |
-| 7 | `v` scroll down | 662 | 32 | `s,x,y,100` |
-| 8 | `-` zoom out | 704 | 32 | next lower level, `z,<percent>` (nothing at 25) |
-| 9 | `<percent>%` readout | 739 | 56 | reset to 100 (`z,100`; nothing when already 100) |
-| 10 | `+` zoom in | 798 | 32 | next higher level, `z,<percent>` (nothing at 500) |
-| 11 | `Small` segment | 842 | 56 | switch to Small (`x,480,336,last`); nothing if Small is active |
-| 12 | `Full` segment | 898 | 56 | switch to Full (`x,960,672,last`); nothing if Full is active |
+| 3 | reload icon | 78 | 32 | `r` |
+| 4 | URL / status field | 116 | 516 | opens the `ask` prompt, then `n,<text>`; shows `st` (61 chars) |
+| 5 | `Type` | 640 | 56 | `ask`, then `t,<text>` |
+| 6 | `-` zoom out | 704 | 32 | next lower level, `z,<percent>` (nothing at 25) |
+| 7 | `<percent>%` readout | 739 | 56 | reset to 100 (`z,100`; nothing when already 100) |
+| 8 | `+` zoom in | 798 | 32 | next higher level, `z,<percent>` (nothing at 500) |
+| 9 | `Small` segment | 842 | 56 | switch to Small (`x,480,336,last`); nothing if Small is active |
+| 10 | `Full` segment | 898 | 56 | switch to Full (`x,960,672,last`); nothing if Full is active |
+
+There are no scroll buttons: the user scrolls with the arrow keys and page up / page down (which send `s` events), so the URL
+field got the room. The reload button shows a drawn icon (a circular arrow: a 270-degree arc of radius 8 around the button
+centre with an arrowhead, 2 px pen strokes, `draw_reload`), not the letter "R".
 
 Hit area of a button: its x range `[x, x + w)` and the whole bar height (`y < 48`). The gaps between buttons (and x < 6, x >= 954)
 hit nothing. All buttons are >= 32 px wide. Zoom levels: 25 33 50 67 75 80 90 100 110 125 150 175 200 250 300 400 500 (list

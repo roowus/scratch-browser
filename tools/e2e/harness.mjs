@@ -87,7 +87,7 @@ export function makeScene(W, H) {
 }
 
 // ---------------------------------------------------------------------------------------------- upstream decoding
-const ARGC = { h: 5, a: 1, n: 1, c: 2, d: 2, m: 2, u: 2, z: 1, s: 3, k: 1, t: 1, b: 0, f: 0, r: 0, x: 3 }; // h: ver,W,H,K,zoom   x: W,H,last (an old project sends fewer)
+const ARGC = { h: 5, a: 1, n: 1, c: 2, d: 2, m: 2, u: 2, z: 1, s: 3, k: 1, kd: 1, ku: 1, t: 1, b: 0, f: 0, r: 0, x: 3 }; // h: ver,W,H,K,zoom   x: W,H,last (an old project sends fewer)
 /** Parse an `in` value (docs/protocol.md "Upstream events"): "id,type,arg...¦id,type..." */
 export function parseIn(value) {
   const out = [];
@@ -150,12 +150,12 @@ export class FakeServer {
   #onConnection(conn) {
     this.conn = conn;
     this.connections++;
-    conn.on('ready', () => conn.send([['☁ f0', '0'], ['☁ seq', '0'], ['☁ ev', ''], ['☁ st', '0']]));
+    conn.on('ready', () => conn.send([['☁ f0', '0'], ['☁ seq', '0'], ['☁ ev', ''], ['☁ evk', ''], ['☁ st', '0']]));
     conn.on('set', (name, value) => {
-      if (name !== '☁ ev') return;
-      this.rawWrites.push(value);
+      if (name !== '☁ ev' && name !== '☁ evk') return;
+      this.rawWrites.push(`${name === '☁ evk' ? 'k:' : ''}${value}`);
       for (const ev of parseIn(value)) {
-        if (!(ev.id > this.highest)) continue; // dedupe by id
+        if (!(ev.id > this.highest)) continue; // dedupe by id (one global id sequence across both variables)
         this.highest = ev.id;
         this.events.push(ev);
         this.#handle(ev);

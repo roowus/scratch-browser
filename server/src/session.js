@@ -386,6 +386,8 @@ const KEY_MAP = {
   pageup: 'PageUp',
   pagedown: 'PageDown',
   insert: 'Insert',
+  // v1.3 key holding: the project tracks Shift as a game key (kd shift / ku shift)
+  shift: 'Shift',
 };
 for (let i = 1; i <= 12; i++) KEY_MAP[`f${i}`] = `F${i}`;
 
@@ -505,6 +507,7 @@ export class BrowserSession extends EventEmitter {
   #holdTimer = null;
   #mouseChain = Promise.resolve();
   #lastCss = null; // CSS px position the pointer is known to be at (reset by every view change)
+  #heldKeys = new Set(); // Playwright key names currently held down (kd without its ku yet)
   // loading progress (Playwright request events, no CDP Network domain)
   #loadTotal = 0;
   #loadDone = 0;
@@ -958,6 +961,7 @@ export class BrowserSession extends EventEmitter {
     this.lastBlocked = null;
     try {
       await this.#releaseMouse(); // a held button must not survive a navigation
+      await this.#releaseKeys(); // neither may a held key
       await fn(this.#page);
       return { ok: true, url: this.#page.url() };
     } catch (err) {
@@ -1083,6 +1087,7 @@ export class BrowserSession extends EventEmitter {
     this.#view = view;
     this.#lastCss = null;
     void this.#releaseMouse(); // a drag cannot survive a change of geometry
+    void this.#releaseKeys(); // a held key neither
     this.#viewTarget = view;
     this.#viewRunning ??= this.#applyLoop().finally(() => (this.#viewRunning = null));
     await this.#viewRunning;
@@ -1317,6 +1322,63 @@ export class BrowserSession extends EventEmitter {
     await page.keyboard.press(key);
     this.#markDirty();
     return true;
+  }
+
+  /**
+   * Key DOWN (v1.3, games): the key stays down until the matching keyUp, so a game can hold two keys at
+   * once. Dedupe: a kd for a key that is already down is a no-op (TurboWarp's rolling event list may repeat
+   * the last snapshot). A lost ku must never stick, so every held key is released on resize, navigation and
+   * session end (see #releaseKeys). @returns {Promise<boolean>} false if the key name is unknown
+   */
+  async keyDown(scratchKeyName) {
+    const page = this.#ready();
+    const key = mapKey(scratchKeyName);
+    if (key === null) return false;
+    if (this.#heldKeys.has(key)) return true;
+    this.#userAt = Date.now();
+    this.#heldKeys.add(key);
+    try {
+      await page.keyboard.down(key);
+    } catch (e) {
+      this.#heldKeys.delete(key);
+      throw e;
+    }
+    this.#markDirty();
+    return true;
+  }
+
+  /** Key UP (v1.3): only for a key actually held (a lone ku is a no-op). @returns {Promise<boolean>} false if the key name is unknown */
+  async keyUp(scratchKeyName) {
+    const page = this.#ready();
+    const key = mapKey(scratchKeyName);
+    if (key === null) return false;
+    if (!this.#heldKeys.delete(key)) return true;
+    this.#userAt = Date.now();
+    try {
+      await page.keyboard.up(key);
+    } finally {
+      this.#markDirty();
+    }
+    return true;
+  }
+
+  /** Release every key held with keyDown (safety: a lost ku is as bad as a lost mouse u). No-op when nothing is held. */
+  #releaseKeys() {
+    if (!this.#heldKeys.size) return Promise.resolve();
+    const keys = [...this.#heldKeys];
+    this.#heldKeys.clear(); // synchronously: a ku that follows finds nothing to release
+    return (async () => {
+      const page = this.#page;
+      if (this.#closed || !page) return;
+      for (const k of keys) {
+        try {
+          await page.keyboard.up(k);
+        } catch {
+          /* page gone */
+        }
+      }
+      this.#markDirty();
+    })();
   }
 
   async type(text) {
@@ -1606,6 +1668,7 @@ export class BrowserSession extends EventEmitter {
     clearTimeout(this.#holdTimer);
     clearTimeout(this.#loadTimer);
     this.#held = null;
+    this.#heldKeys.clear(); // the page is going away: nothing can be stuck afterwards
     this.#latest = null;
     for (const t of this.#ackTimers) clearTimeout(t);
     this.#ackTimers.clear();

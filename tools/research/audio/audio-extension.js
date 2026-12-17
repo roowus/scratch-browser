@@ -1,5 +1,8 @@
 // Draft TurboWarp custom extension: plays browser-audio for the Scratch Browser project.
 //
+// SUPERSEDED: the real implementation lives in scratch/audio/audio-extension.js (with the server
+// side in server/src/audio.js and docs/audio-impl.md). This draft is kept for the research record.
+//
 // Feasibility prototype for docs/research-audio.md. NOT installed anywhere yet. Follows the
 // documented unsandboxed template (IIFE + 'use strict' + Scratch parameter, docs.turbowarp.org/
 // development/extensions/unsandboxed), so it can run:

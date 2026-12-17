@@ -21,6 +21,19 @@ const PAGES = {
   '/form': `<!doctype html><title>Form</title>
 <body style="margin:0"><input id="box" autofocus style="position:absolute;left:10px;top:10px;width:300px;height:30px"
  oninput="document.title='typed:'+this.value"></body>`,
+  // "browser game" input fixture: shows the keys currently HELD (keydown adds, keyup removes), what a game loop would read
+  '/keys': `<!doctype html><title>Keys</title>
+<body style="margin:0"><pre id="held" style="font:20px monospace;position:absolute;left:10px;top:10px"></pre>
+<pre id="log" style="font:12px monospace;position:absolute;left:10px;top:60px"></pre>
+<script>
+const held = new Set();
+const show = () => { document.getElementById('held').textContent = 'held:' + [...held].sort().join(','); };
+addEventListener('keydown', (e) => { held.add(e.key); show();
+  document.getElementById('log').textContent += 'D' + e.key + ' '; });
+addEventListener('keyup', (e) => { held.delete(e.key); show();
+  document.getElementById('log').textContent += 'U' + e.key + ' '; });
+show();
+</script>`,
   '/alert': `<!doctype html><title>Alert</title><body onload="alert('hi');document.title='after alert'">x</body>`,
   '/with-img': (ctx) => `<!doctype html><title>Img</title><body><img src="http://${ctx.hostHeader.replace(/^allowed\.test/, '127.0.0.1')}/secret-img"></body>`,
 };

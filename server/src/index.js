@@ -21,7 +21,12 @@ import { fileURLToPath } from 'node:url';
 import { startCloudServer } from './cloud.js';
 import { LiveSession } from './live.js';
 import { createPlayerHandler } from './player.js';
-import { closeBrowser } from './session.js';
+import { BrowserSession, closeBrowser } from './session.js';
+
+// Only imported (and only present at all) when AUDIO=1: the browser-audio side channel.
+let startAudioServer;
+let audioCaptureMakeSession;
+if (process.env.AUDIO === '1') ({ startAudioServer, audioCaptureMakeSession } = await import('./audio.js'));
 
 const port = Number(process.env.PORT ?? 9080);
 const host = process.env.HOST ?? '127.0.0.1';
@@ -35,8 +40,14 @@ const perMessageDeflate = process.env.WS_DEFLATE === '1';
 const settleMs = Number(process.env.SETTLE_MS ?? 600); // 0 disables the idle "settle pass" that removes faint burn-in
 const playerFile = process.env.PLAYER_FILE ?? fileURLToPath(new URL('../../player/browser.html', import.meta.url));
 const benchFile = process.env.BENCH_FILE ?? fileURLToPath(new URL('../../player/bench.html', import.meta.url));
+// Optional browser-audio side channel (docs/audio-impl.md): OFF by default, AUDIO=1 to enable.
+const audioEnabled = process.env.AUDIO === '1';
+const audioPort = Number(process.env.AUDIO_PORT ?? port + 1);
 
 let active = 0;
+// AUDIO=1: capture each session's page audio and serve it on its own port (server/src/audio.js,
+// docs/audio-impl.md). The default path below is untouched when AUDIO is not 1.
+const audio = audioEnabled ? await startAudioServer({ port: audioPort, host }) : null;
 const server = await startCloudServer({
   port,
   host,
@@ -50,11 +61,13 @@ const server = await startCloudServer({
     active++;
     const id = Math.random().toString(36).slice(2, 7);
     console.log(`[${id}] connected (${active}/${maxSessions})`);
+    const log = verbose ? (...a) => console.log(`[${id}]`, ...a) : undefined;
     const live = new LiveSession(conn, {
       startUrl,
       settleMs,
+      ...(audio ? { makeSession: audioCaptureMakeSession(BrowserSession, audio.hub, id, log) } : {}),
       sessionOptions: { allowPrivateNetworks, screencast, screencastMinFrameMs },
-      log: verbose ? (...a) => console.log(`[${id}]`, ...a) : undefined,
+      log,
     });
     conn.on('close', () => {
       active--;
@@ -62,9 +75,9 @@ const server = await startCloudServer({
     });
   },
 });
-
 console.log(`scratch-browser server listening on ${host}:${server.port}  (max ${maxSessions} sessions, start page ${startUrl})`);
 console.log(`  capture: ${screencast ? 'screencast (pushed frames)' : 'polling + screenshots'}, websocket compression: ${perMessageDeflate ? 'on' : 'off'}`);
+if (audio) console.log(`  audio side channel: ws://${host}:${audio.port}/audio (AUDIO=1, docs/audio-impl.md)`);
 console.log(`  player page:  http://${host === '0.0.0.0' ? '<this-machine>' : host}:${server.port}/`);
 console.log(`  pen speed test (measures YOUR browser's GPU, no WebSocket needed):  http://${host === '0.0.0.0' ? '<this-machine>' : host}:${server.port}/bench`);
 if (host === '127.0.0.1' || host === 'localhost') {
@@ -78,6 +91,7 @@ if (allowPrivateNetworks) console.log('WARNING: ALLOW_PRIVATE=1, the browser can
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, async () => {
     await server.close();
+    if (audio) await audio.close();
     await closeBrowser();
     process.exit(0);
   });

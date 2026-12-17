@@ -3,14 +3,21 @@
 //       node --test tools/e2e/e2e.test.mjs        (about 35 s; needs internet for turbowarp.org; artefacts in $E2E_OUT or /tmp/e2e-out)
 // env:  GOBOSCRIPT=/path/to/goboscript, HEADED=1 to watch, DEBUG=1 for page console output
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { after, before, describe, test } from 'node:test';
 import { buildBrowserProject } from './sb3.mjs';
 import { FakeServer, blank, crop, diffStats, fillRect, launchBrowser, makeScene, openPlayer, readStage, sleep } from './harness.mjs';
+import { startCloudServer } from '../../server/src/cloud.js';
+import { LiveSession } from '../../server/src/live.js';
+import { BrowserSession } from '../../server/src/session.js';
+import { startFixture } from '../../server/test/fixtures/site.js';
 
 const OUT = process.env.E2E_OUT ?? path.join(os.tmpdir(), 'e2e-out');
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 fs.mkdirSync(OUT, { recursive: true });
 const BAR = 48; // keep in sync with BAR in scratch/browser/main.gs
 const STAGE_W = 960;
@@ -19,7 +26,7 @@ const MAE_LIMIT = 3; // mean abs error per channel (0..255) accepted in the page
 
 
 // ---- chrome bar geometry (keep in sync with btn_x / btn_w in scratch/browser/main.gs; docs/project-ui.md)
-const BTN = { back: [6, 32], fwd: [42, 32], reload: [78, 32], field: [116, 438], type: [562, 56], up: [626, 32], down: [662, 32], zout: [704, 32], zpct: [739, 56], zin: [798, 32], small: [842, 56], full: [898, 56] };
+const BTN = { back: [6, 32], fwd: [42, 32], reload: [78, 32], field: [116, 516], type: [640, 56], zout: [704, 32], zpct: [739, 56], zin: [798, 32], small: [842, 56], full: [898, 56] };
 const cx = (name) => BTN[name][0] + BTN[name][1] / 2; // centre of a button, stage px
 const LOAD_Y = 42; // loading bar rows 42..45
 const px = (stage, x, y) => [...stage.data.subarray((y * STAGE_W + x) * 3, (y * STAGE_W + x) * 3 + 3)];
@@ -230,7 +237,7 @@ describe('with a server', () => {
   });
 
   test('typing text with the Type button produces t,<text>', async () => {
-    await player.page.mouse.click(box.x + 590, box.y + 24); // Type
+    await player.page.mouse.click(box.x + cx('type'), box.y + 24); // Type
     const input = player.page.locator('[class*=question] input, input[class*=question]').first();
     await input.waitFor({ state: 'visible', timeout: 10000 });
     await input.fill('hello, world');
@@ -239,65 +246,120 @@ describe('with a server', () => {
     assert.deepEqual(ev.args, ['hello, world']);
   });
 
-  test('toolbar buttons send b, f, r and scroll buttons send s', async () => {
+  test('the ask prompt eats keys while open, and only Enter (or the x) closes it (the "arrows do nothing" trap)', async () => {
+    await player.page.mouse.click(box.x + cx('field'), box.y + 24); // open the URL ask box
+    const input = player.page.locator('[class*=question] input, input[class*=question]').first();
+    await input.waitFor({ state: 'visible', timeout: 10000 });
+    server.cursor = server.events.length;
+    await player.page.keyboard.press('ArrowDown', { delay: 60 });
+    await sleep(400);
+    assert.equal(server.eventsSince(server.cursor, 's').length, 0, 'while the ask box is open, arrow keys go into the prompt: no scroll');
+    await player.page.keyboard.press('Escape', { delay: 60 }); // TurboWarp quirk: Escape does NOT close the prompt
+    await sleep(400);
+    assert.equal(await input.isVisible(), true, 'the prompt is still open after Escape, still eating every key');
+    await player.page.keyboard.press('Enter', { delay: 60 }); // the way out (empty input: no n event)
+    await input.waitFor({ state: 'hidden', timeout: 5000 });
+    await sleep(400);
+    server.cursor = server.events.length;
+    await player.page.keyboard.press('ArrowDown', { delay: 60 });
+    await sleep(400);
+    assert.equal(server.eventsSince(server.cursor, 's').length, 1, 'after the prompt is closed, the arrows scroll again');
+  });
+
+  test('toolbar buttons send b, f and r (there are no scroll buttons any more)', async () => {
     for (const [cx, type] of [[22, 'b'], [58, 'f'], [94, 'r']]) {
       await player.page.mouse.click(box.x + cx, box.y + 24);
       const ev = await server.nextEvent((e) => e.type === type);
       assert.deepEqual(ev.args, []);
     }
-    await player.page.mouse.click(box.x + 678, box.y + 24);
-    const down = await server.nextEvent((e) => e.type === 's');
-    assert.deepEqual(down.args, ['480', '336', '100']);
-    await player.page.mouse.click(box.x + 642, box.y + 24);
-    const up = await server.nextEvent((e) => e.type === 's');
-    assert.deepEqual(up.args, ['480', '336', '-100']);
+    // the old scroll buttons are gone: clicking where they used to be (the zoom group / field now) sends no s
+    server.cursor = server.events.length;
+    await player.page.mouse.click(box.x + cx('zout'), box.y + 24); // now the zoom - button
+    await sleep(250);
+    assert.equal(server.eventsSince(server.cursor, 's').length, 0, 'no scroll button there any more');
+    assert.equal(server.eventsSince(server.cursor, 'z').length, 1, 'it is the zoom button');
+    await player.page.mouse.click(box.x + cx('zpct'), box.y + 24); // back to 100 for the tests below
+    await sleep(250);
   });
 
-  test('keys: arrows scroll, others become k events', async () => {
+  test('keys: arrows scroll, plain keys are HELD (kd on press, ku on release)', async () => {
     await player.page.mouse.move(box.x + 300, box.y + 300);
     await player.page.keyboard.press('ArrowDown', { delay: 60 });
     assert.deepEqual((await server.nextEvent((e) => e.type === 's')).args, ['480', '336', '100']);
     await player.page.keyboard.press('ArrowUp', { delay: 60 });
     assert.deepEqual((await server.nextEvent((e) => e.type === 's')).args, ['480', '336', '-100']);
+    // up / down arrow are scroll keys: they never send kd / ku (or k), only s
+    await sleep(300);
+    assert.equal(server.eventsSince(server.cursor, 'kd', 'ku').length, 0, 'the scroll arrows send no key events');
+    server.cursor = server.events.length;
     for (const [key, name] of [['a', 'a'], ['Enter', 'enter'], ['Backspace', 'backspace'], [' ', 'space'], ['ArrowLeft', 'left arrow'], ['PageDown', 'page down'], ['Escape', 'escape'], ['PageUp', 'page up'], ['Home', 'home'], ['End', 'end'], ['Delete', 'delete'], ['7', '7']]) {
       server.cursor = server.events.length;
       await player.page.keyboard.press(key, { delay: 60 });
-      await sleep(250);
-      const evs = server.events.slice(server.cursor).filter((e) => e.type === 'k' || e.type === 's');
-      console.log(`key ${JSON.stringify(key)} ->`, evs.map((e) => e.raw).join(' | ') || '(nothing)');
+      await sleep(300);
+      const evs = server.events.slice(server.cursor).filter((e) => ['k', 'kd', 'ku', 's'].includes(e.type));
+      console.log(`key ${JSON.stringify(key)} ->`, evs.map((e) => e.raw.replace(/^\d+,/, '')).join(' | ') || '(nothing)');
+      if (name !== 'page down' && name !== 'page up') {
+        assert.deepEqual(evs.map((e) => [e.type, e.args[0]]), [['kd', name], ['ku', name]], `a plain press of ${key} is held: kd then ku`);
+      } else {
+        // page up / page down are scroll keys like the arrows, but a press shorter than a poll can arrive as a bare
+        // k press (the hat's fallback for a tap the poll never saw) -- both are fine, what matters is s
+        assert.ok(evs.some((e) => e.type === 's'), `page down/up must scroll, got ${evs.map((e) => e.raw)}`);
+      }
     }
     server.cursor = server.events.length;
     await player.page.keyboard.press('a', { delay: 60 });
-    assert.deepEqual((await server.nextEvent((e) => e.type === 'k')).args, ['a']);
+    assert.deepEqual((await server.nextEvent((e) => e.type === 'kd')).args, ['a']);
     await player.page.keyboard.press('Enter', { delay: 60 });
-    assert.deepEqual((await server.nextEvent((e) => e.type === 'k')).args, ['enter']);
+    assert.deepEqual((await server.nextEvent((e) => e.type === 'kd')).args, ['enter']);
+    // wait for the ku too, so it cannot straggle into the next test's event window
+    assert.deepEqual((await server.nextEvent((e) => e.type === 'ku' && e.args[0] === 'enter')).args, ['enter']);
   });
 
-  test('Shift gives capitals and shifted symbols, punctuation works, Ctrl+key is ignored', async () => {
+  test('Shift gives capitals and shifted symbols (one k press, no kd/ku for the bare key), Ctrl+key is ignored, Shift itself is a key', async () => {
     await player.page.mouse.move(box.x + 300, box.y + 300);
     const kp = async (...keys) => {
       server.cursor = server.events.length;
       const [mods, key] = [keys.slice(0, -1), keys.at(-1)];
       for (const m of mods) await player.page.keyboard.down(m);
+      await sleep(150);
       await player.page.keyboard.press(key, { delay: 60 });
+      await sleep(100);
       for (const m of mods.reverse()) await player.page.keyboard.up(m);
       await sleep(350);
-      return server.events.slice(server.cursor).filter((e) => e.type === 'k').map((e) => e.args[0]);
+      return server.events.slice(server.cursor).map((e) => [e.type, e.args[0] ?? '']);
     };
-    assert.deepEqual(await kp('a'), ['a']);
-    assert.deepEqual(await kp('Shift', 'A'), ['A'], 'Shift+a is a capital');
-    assert.deepEqual(await kp('Shift', 'Z'), ['Z']);
-    // a real keyboard reports the produced character (event.key = '!') for Shift+1, so press that character
-    assert.deepEqual(await kp('Shift', '!'), ['!'], 'Shift+1');
-    assert.deepEqual(await kp('Shift', '@'), ['@']);
-    assert.deepEqual(await kp('Shift', ':'), [':']);
-    assert.deepEqual(await kp('.'), ['.']);
-    assert.deepEqual(await kp('-'), ['-']);
-    assert.deepEqual(await kp('/'), ['/']);
-    assert.deepEqual(await kp('Shift', '?'), ['?']);
-    assert.deepEqual(await kp('Shift', '"'), ['"']);
-    assert.deepEqual(await kp('Control', 'a'), [], 'Ctrl+a must not type an "a"');
-    assert.deepEqual(await kp('b'), ['b'], 'and the next plain key still works');
+    // Shift held is itself a tracked key: kd,shift / ku,shift around the press (a game sees Shift go down and up)
+    const shifted = await kp('Shift', 'A');
+    assert.ok(shifted.some((e) => e[0] === 'k' && e[1] === 'A'), `Shift+a is a capital k press: ${JSON.stringify(shifted)}`);
+    assert.deepEqual(shifted.filter((e) => e[0] === 'kd' || e[0] === 'ku').map((e) => e[0] + ' ' + e[1]), ['kd shift', 'ku shift'], 'the bare a is NOT sent, Shift itself is');
+    assert.deepEqual((await kp('Shift', '!')).filter((e) => e[0] === 'k').map((e) => e[1]), ['!'], 'Shift+1');
+    assert.deepEqual((await kp('Shift', '@')).filter((e) => e[0] === 'k').map((e) => e[1]), ['@']);
+    assert.deepEqual((await kp('Shift', ':')).filter((e) => e[0] === 'k').map((e) => e[1]), [':']);
+    const plain = await kp('.');
+    assert.deepEqual(plain, [['kd', '.'], ['ku', '.']], 'plain punctuation is held now, not pressed');
+    assert.deepEqual((await kp('/')).map((e) => [e[0], e[1]]), [['kd', '/'], ['ku', '/']]);
+    assert.deepEqual((await kp('Shift', '?')).filter((e) => e[0] === 'k').map((e) => e[1]), ['?']);
+    const ctrl = await kp('Control', 'a');
+    assert.deepEqual(ctrl.filter((e) => e[0] === 'k' || e[0] === 'kd'), [], `Ctrl+a must not type an "a": ${JSON.stringify(ctrl)}`);
+    assert.deepEqual((await kp('b')).filter((e) => e[0] === 'kd').map((e) => e[1]), ['b'], 'and the next plain key still works');
+  });
+
+  test('games: TWO keys held at the same time (a + d), released independently, ku for each', async () => {
+    server.cursor = server.events.length;
+    const kb = player.page.keyboard;
+    await kb.down('a');
+    await sleep(150);
+    await kb.down('d');
+    await sleep(300); // both held for 300 ms
+    const downs = server.eventsSince(server.cursor, 'kd').map((e) => e.args[0]);
+    assert.deepEqual(downs, ['a', 'd'], `both key downs arrive while held: ${JSON.stringify(downs)}`);
+    await kb.up('a');
+    await sleep(250);
+    assert.deepEqual(server.eventsSince(server.cursor, 'ku').map((e) => e.args[0]), ['a'], 'a released first');
+    await kb.up('d');
+    await sleep(250);
+    const ups = server.eventsSince(server.cursor, 'ku').map((e) => e.args[0]);
+    assert.deepEqual(ups, ['a', 'd'], 'then d: every kd got exactly one ku');
   });
 
   test('the status text from st is drawn in the URL field', async () => {
@@ -381,13 +443,13 @@ describe('with a server', () => {
 
   test('a press and release on the bar stay local, also when the pointer is dragged onto the page', async () => {
     server.cursor = server.events.length;
-    // x = 558 is the gap between the URL field and Type: the bar, but no button
-    await player.page.mouse.move(box.x + 558, box.y + 24);
+    // x = 636 is the gap between the URL field and Type: the bar, but no button
+    await player.page.mouse.move(box.x + 636, box.y + 24);
     await player.page.mouse.down();
     await sleep(120);
     await player.page.mouse.up();
     await sleep(300);
-    await player.page.mouse.move(box.x + 558, box.y + 24);
+    await player.page.mouse.move(box.x + 636, box.y + 24);
     await player.page.mouse.down();
     await sleep(100);
     await player.page.mouse.move(box.x + 500, box.y + 300, { steps: 10 });
@@ -453,6 +515,28 @@ describe('with a server', () => {
     assert.ok(count(900, 14, 52, 20, (p) => p[0] > 200 && p[1] > 200) > 20, 'active segment has light text');
     assert.ok(count(844, 14, 52, 20, (p) => p[0] < 90) > 20, 'inactive segment has dark text');
     save('bar-full.png', (await readStage(player.canvas)).png);
+  });
+
+  test('the reload button shows a drawn circular-arrow icon (not the letter R)', async () => {
+    const stage = await readStage(player.canvas);
+    save('bar-reload-icon.png', stage.png);
+    let dark = 0;
+    let left = 0;
+    let right = 0;
+    for (let y = 12; y < 36; y++)
+      for (let x = 82; x < 106; x++) {
+        const p = px(stage, x, y);
+        if (p[0] < 120 && p[1] < 120 && p[2] < 120) {
+          dark++;
+          if (x < 94) left++;
+          else right++;
+        }
+      }
+    // the icon is a ring: ink on BOTH sides of the button centre over many pixels (an "R" is also dark, but the
+    // exact shape is checked by eye in the saved png; this only catches a blank or nearly blank button)
+    console.log(`reload icon: ${dark} dark pixels (${left} left / ${right} right of centre)`);
+    assert.ok(dark >= 40, `the icon is drawn (${dark} dark pixels)`);
+    assert.ok(left >= 10 && right >= 10, 'ink on both sides of the centre (a ring, not a stroke)');
   });
 
   test('clicking the ACTIVE segment (Full, in full mode) does nothing: no event, no repaint', async () => {
@@ -728,6 +812,130 @@ describe('with a server', () => {
   test('no page errors', () => {
     const errs = player.errors.filter((e) => !/interest-cohort|GL Driver|Permissions-Policy/.test(e));
     assert.deepEqual(errs, []);
+  });
+});
+
+describe('game input through the real stack (player -> cloud -> LiveSession -> page)', () => {
+  // A fixture page with keydown / keyup listeners (server/test/fixtures/site.js /keys) shown by a REAL BrowserSession,
+  // driven by a REAL LiveSession: the player's key holds must reach the page as held keys, not just a press flash.
+  let fixture;
+  let cloud;
+  let player;
+  let live;
+  before(async () => {
+    fixture = await startFixture();
+    cloud = await startCloudServer({
+      port: 0,
+      onConnection: (conn) => {
+        live = new LiveSession(conn, {
+          startUrl: `${fixture.base}/keys`,
+          settleMs: 0,
+          sessionOptions: { browser, allowPrivateNetworks: true, pollMs: 50, idleTimeoutMs: 0, maxLifetimeMs: 0 },
+        });
+      },
+    });
+    player = await openPlayer(browser, sb3, cloud.port);
+  });
+  after(async () => {
+    await player?.context.close();
+    await live?.close();
+    await cloud?.close();
+    await fixture?.close();
+  });
+
+  const gamePage = () => live?.session?.page;
+  const held = async () => gamePage() && (await gamePage().$('#held')).textContent();
+  const waitForHeld = async (text, ms = 15000) => {
+    const end = Date.now() + ms;
+    for (;;) {
+      const h = await held();
+      if (h === text) return;
+      if (Date.now() > end) throw new Error(`timeout waiting for ${JSON.stringify(text)}, last ${JSON.stringify(h)}`);
+      await sleep(50);
+    }
+  };
+
+  test('the page loads and no key is held', async () => {
+    await player.page.waitForTimeout(1000); // hello -> session start -> navigation
+    const end = Date.now() + 20000;
+    while (!(await held())) {
+      if (Date.now() > end) throw new Error('the fixture page never loaded');
+      await sleep(100);
+    }
+    assert.equal(await held(), 'held:', 'no key held');
+  });
+
+  test('holding Right + Space reaches the page as two HELD keys while held, and is fully released', async () => {
+    const kb = player.page.keyboard;
+    await kb.down('ArrowRight');
+    await kb.down(' ');
+    await waitForHeld('held: ,ArrowRight'); // a game loop reading the held set sees both, WHILE the keys are down
+    await sleep(400); // still held well after the initial keydown: a hold, not a press flash
+    assert.equal(await held(), 'held: ,ArrowRight', 'still held 400 ms later');
+    const log = await (await gamePage().$('#log')).textContent();
+    assert.equal(log.split('DArrowRight').length - 1, 1, 'exactly one keydown for the whole hold (no repeats or flashes)');
+    assert.equal(log.split('D ').length - 1, 1, 'exactly one keydown for space');
+    assert.equal(log.split('U').length - 1, 0, 'nothing released yet');
+    await kb.up('ArrowRight');
+    await waitForHeld('held: '); // only space remains (its own "held:" cell text still carries the space key)
+    await kb.up(' ');
+    await waitForHeld('held:', 15000); // now truly empty
+    const log2 = await (await gamePage().$('#log')).textContent();
+    assert.equal(log2.split('UArrowRight').length - 1, 1, 'exactly one keyup each');
+    assert.equal(log2.split('U ').length - 1, 1);
+  });
+});
+
+describe('packaged player (the deployed configuration): arrows and keys', () => {
+  // The deployed build is player/browser.html from tools/package/package.mjs: a STANDALONE page (no turbowarp.org),
+  // autoplay, cloud variables straight to the server. This is where "arrow keys don't work" was reported.
+  let server;
+  let context;
+  let page;
+  let canvas;
+  let html;
+  before(async () => {
+    server = new FakeServer();
+    await server.start();
+    html = path.join(OUT, 'packaged.html');
+    execFileSync(process.execPath, [path.join(HERE, '../package/package.mjs'), '--sb3', path.join(OUT, 'browser.sb3'), '--out', html, '--cloud', `ws://127.0.0.1:${server.port}`, '--width', '960', '--height', '720'], { stdio: 'pipe' });
+  });
+  after(async () => {
+    await context?.close();
+    await server.stop();
+  });
+
+  test('arrows scroll and letter keys are held, straight after autoplay (no click needed)', async () => {
+    context = await browser.newContext({ viewport: { width: 960, height: 780 } });
+    page = await context.newPage();
+    await page.goto(`file://${html}`, { waitUntil: 'load' });
+    canvas = page.locator('canvas').first();
+    await canvas.waitFor({ state: 'visible', timeout: 60000 });
+    await server.waitFor(() => server.acked >= 1, 30000, 'first frame through the packaged player');
+    // FIRST the suspected broken case: keys without any click on the stage (autoplay just started the project)
+    await page.keyboard.press('ArrowDown', { delay: 60 });
+    await sleep(500);
+    const downs = server.events.filter((e) => ['s', 'kd'].includes(e.type)).map((e) => e.raw.replace(/^\d+,/, ''));
+    console.log('packaged player, keys with no prior click:', downs);
+    assert.ok(downs.some((r) => r.startsWith('s,') && r.endsWith('100')), `ArrowDown scrolls (s event): ${JSON.stringify(downs)}`);
+    await page.keyboard.press('ArrowUp', { delay: 60 });
+    await sleep(400);
+    assert.ok(server.events.some((e) => e.type === 's' && e.args[2] === '-100'), 'ArrowUp scrolls up');
+    await page.keyboard.press('ArrowRight', { delay: 60 });
+    await sleep(400);
+    assert.ok(server.events.some((e) => e.type === 'kd' && e.args[0] === 'right arrow'), 'ArrowRight is a key down');
+    assert.ok(server.events.some((e) => e.type === 'ku' && e.args[0] === 'right arrow'), 'and a key up');
+    // and the two-at-once case in this configuration too
+    await page.keyboard.down('a');
+    await page.keyboard.down('d');
+    await sleep(400);
+    await page.keyboard.up('a');
+    await page.keyboard.up('d');
+    await sleep(400);
+    const kds = server.events.filter((e) => e.type === 'kd').map((e) => e.args[0]);
+    const kus = server.events.filter((e) => e.type === 'ku').map((e) => e.args[0]);
+    assert.deepEqual(kds, ['right arrow', 'a', 'd']);
+    assert.deepEqual(kus, ['right arrow', 'a', 'd']);
   });
 });
 

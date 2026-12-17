@@ -10,7 +10,7 @@ costumes "blank.svg";
 #                           scene (0,0) is UI (0,BAR); H = (STAGE_H - BAR) / k. The server must render a viewport
 #                           of exactly the W,H we announce in the `h` / `x` events; H does NOT include the bar.
 # scene px -> stage units: k = STAGE_W / W  (k = 1 in full mode, 2 in small-screen mode with SMALL_W = 480).
-# Threads: (A) render loop = the ONLY thing that touches the pen (also polls the mouse and animates the loading bar);
+# Threads: (A) render loop = the ONLY thing that touches the pen (also polls the mouse, the keys and animates the loading bar);
 #          (B) "click" handler (chrome bar buttons, plus a fallback for page clicks the poll missed); (C) ask loop; (D) key hats.
 # Bar layout, hit areas, mouse polling and the loading indicator are described in docs/project-ui.md.
 # =====================================================================================================
@@ -21,6 +21,10 @@ proc tunables {
     STAGE_W = 960;          # must match goboscript.toml
     STAGE_H = 720;
     BAR = 48;               # chrome bar height
+    delete key_dn;          # key states (see key_names): nothing is held on a fresh run
+    repeat length key_names {
+        add 0 to key_dn;
+    }
     # Pen calibration, see docs/calibration.md ("TL;DR"). For 1-pixel-high runs these give mean error 0.69/255, max 3.
     OX = 0;                 # scene px, no offsets needed once the pen size is trimmed
     OY = 0;
@@ -55,23 +59,22 @@ proc tunables {
 # ------------------------------------------------------------------------------------------------------
 
 # Buttons in the bar (UI px): ONE source of truth for drawing (draw_button) and hit testing (bar_click). Index = button id.
-# The URL field is 4; 11 and 12 are the two segments of the Small | Full switch (drawn together by draw_switch).
+# The URL field is 4; 9 and 10 are the two segments of the Small | Full switch (drawn together by draw_switch).
+# There are no scroll buttons: the user scrolls with the arrow keys / page up / page down (s events), so the bar has room.
 # Hit area of a button: its x range [btn_x, btn_x + btn_w) and the WHOLE bar height (y < BAR); gaps between buttons hit nothing.
 %define B_BACK 1
 %define B_FWD 2
 %define B_RELOAD 3
 %define B_FIELD 4
 %define B_TYPE 5
-%define B_UP 6
-%define B_DOWN 7
-%define B_ZOUT 8
-%define B_ZPCT 9
-%define B_ZIN 10
-%define B_SMALL 11
-%define B_FULL 12
-list btn_x = [6, 42, 78, 116, 562, 626, 662, 704, 739, 798, 842, 898];
-list btn_w = [32, 32, 32, 438, 56, 32, 32, 32, 56, 32, 56, 56];
-list btn_label = ["<", ">", "R", "", "Type", "^", "v", "-", "", "+", "Small", "Full"];
+%define B_ZOUT 6
+%define B_ZPCT 7
+%define B_ZIN 8
+%define B_SMALL 9
+%define B_FULL 10
+list btn_x = [6, 42, 78, 116, 640, 704, 739, 798, 842, 898];
+list btn_w = [32, 32, 32, 516, 56, 32, 56, 32, 56, 56];
+list btn_label = ["<", ">", "", "", "Type", "-", "", "+", "Small", "Full"];
 list zoom_lv = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];   # Chrome's zoom levels
 var ZOOM_100 = 8;           # index of 100 in zoom_lv
 var BTN_Y = 8;
@@ -82,6 +85,20 @@ var evid = 0;               # NOT reset on green flag: the server ignores ids <=
 list evq;                   # rolling list of the last 8 events
 var last_is_ack = 0;
 var last_written = 0;      # (read of `ev` so goboscript keeps the variable)
+list evk_q;                # rolling list of the last 8 KEY events (kd / ku), written to the cloud variable `evk`
+var last_writtenk = 0;     # (read of `evk` so goboscript keeps the variable)
+
+# Key tracking (key_poll): every key we can send kd / ku for, with its state, parallel lists.
+#   0 = up (nothing sent for the current press), 1 = down, kd sent (a ku will follow),
+#   2 = the current press is handled another way (Shift held -> one k press, Ctrl held -> ignored): no kd, no ku.
+# "shift" has no hat of its own but is tracked, so a game can use it as a key (hold Shift to run).
+list key_names = ["shift", "space", "enter", "backspace", "escape", "left arrow", "right arrow", "home", "end", "delete",
+    "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+    "-", "=", "[", "]", "\\", ";", "'", ",", ".", "/", "`",
+    "!", "@", "#", "$", "%", "^", "&", "*", "(", ")", "_", "+", "{", "}", "|", ":", "\"", "<", ">", "?", "~"];
+list key_dn;
+var ki = 0;                # result of key_find
 
 var mismatch_t = 0;         # timer() when frames of the WRONG size started arriving (0 = none), see the watchdog in the main loop
 var scene_w = 960;          # requested scene size
@@ -155,6 +172,32 @@ proc push_event item, is_ack {
 
 proc send_event item {
     push_event $item, 0;
+}
+
+# Key events (kd / ku) go to their OWN rolling list and cloud variable `evk`, ids from the same `evid` sequence:
+# TurboWarp sends only the newest value of a variable, so a burst of mouse / ack / status events in `ev` would drop the
+# oldest entry of that list -- which must never be a `ku` (a key left stuck down is as bad as a stuck mouse button).
+# Two lists, each keeping its own last 8 events, can only lose a `ku` when more than 8 KEY events happen between two
+# sends (about 50 ms): holding two or three keys is far below that.
+proc key_push item {
+    if tw_ok == 1 {
+        evid++;
+        add evid & "," & $item to evk_q;
+        if length evk_q > 8 {
+            delete evk_q[1];
+        }
+        local s = "";
+        local j = 1;
+        repeat length evk_q {
+            if j > 1 {
+                s &= "¦";
+            }
+            s &= evk_q[j];
+            j++;
+        }
+        evk = s;
+        last_writtenk = evk;
+    }
 }
 
 proc send_hello {
@@ -258,8 +301,43 @@ proc draw_button i {
         if $i == B_ZPCT {
             lab = zoom_pct & "%";
         }
+        if $i == B_RELOAD {
+            draw_reload;            # a circular-arrow icon instead of the letter "R"
+        }
         text btn_x[$i] + (btn_w[$i] - length lab * 8) / 2, BTN_Y + 8, lab, 1, 20, 0;
     }
+}
+
+# The reload icon: a circular arrow drawn with the same pen strokes as everything else on the bar (2 px line).
+# A 270-degree arc of radius 8 around the button centre (94, 24), gap on the right side, plus an arrowhead where
+# the arc ends. Pure pen strokes over the button pill that draw_button just filled; the pen colour / size are set
+# again by the next fill, so nothing leaks.
+proc icon_goto ux, uy {
+    goto $ux - STAGE_W / 2, STAGE_H / 2 - $uy;
+}
+
+proc draw_reload {
+    set_pen_color 0x202020;
+    set_pen_size 2;
+    pen_up;
+    icon_goto 98.0, 30.9;       # 60 degrees, arc start
+    pen_down;
+    icon_goto 94.0, 32.0;       # 90
+    icon_goto 90.0, 30.9;       # 120
+    icon_goto 87.1, 28.0;       # 150
+    icon_goto 86.0, 24.0;       # 180
+    icon_goto 87.1, 20.0;       # 210
+    icon_goto 90.0, 17.1;       # 240
+    icon_goto 94.0, 16.0;       # 270
+    icon_goto 98.0, 17.1;       # 300
+    icon_goto 100.9, 20.0;      # 330, arc end
+    icon_goto 103.4, 24.3;      # arrow tip, along the direction of travel
+    pen_up;
+    icon_goto 104.0, 19.3;      # the two barbs, drawn back through the tip
+    pen_down;
+    icon_goto 103.4, 24.3;
+    icon_goto 98.8, 22.3;
+    pen_up;
 }
 
 # The two-segment switch [ Small | Full ]: one dark pill (outline), a light pill inside it, and the ACTIVE segment filled dark
@@ -448,6 +526,7 @@ onflag {
     shown_st = 0;
     field_dirty = 0;
     delete evq;
+    delete evk_q;
     last_is_ack = 0;
     zoom_i = ZOOM_100;      # a restart resets the zoom: the `h` below makes the server go back to 100 as well
     zoom_pct = 100;
@@ -542,6 +621,7 @@ onflag {
             parse_loading;
         }
         mouse_poll;
+        key_poll;
         if fallback == 0 {
             if chrome_dirty == 1 {
                 draw_chrome;
@@ -725,12 +805,6 @@ proc bar_click ux {
     if hit == B_TYPE {
         ask_req = 2;
     }
-    if hit == B_UP {
-        scroll 0 - SCROLL_STEP;
-    }
-    if hit == B_DOWN {
-        scroll SCROLL_STEP;
-    }
     if hit == B_ZOUT {
         if zoom_i > 1 {
             zoom_to zoom_i - 1;
@@ -799,16 +873,92 @@ onflag {
     }
 }
 
-# ------------------------------------------ keys (hats) -------------------------------------------------
-# TurboWarp reports the character the key produced: Shift+a arrives as "A", Shift+1 as "!". A `when key pressed` hat for
-# "a" matches both cases (Scratch upper-cases the argument), so letters ask `key_pressed("shift")` to send the right case;
-# shifted symbols and punctuation are separate keys, so they get hats of their own. Ctrl+<key> shortcuts are not supported
-# yet (no clipboard bridge), but must not type the bare letter either, so they are ignored.
-# Not available through Scratch keys at all: Tab, Alt, Meta (TurboWarp drops them).
+# ------------------------------------------ keys (hats + poll) ------------------------------------------
+# KEY INPUT (v1.3, docs/protocol.md "Key input"): a plain press sends `kd,<key>` and the matching `ku,<key>` when the
+# key is released, so a game can hold several keys at once (Right + Space, a + d, ...). The old `k` press remains for
+# the cases kd / ku cannot express (see on_key). TurboWarp reports the character the key produced: Shift+a arrives as
+# "A", Shift+1 as "!". A `when key pressed` hat for "a" matches both cases (Scratch upper-cases the argument), so
+# letters ask `key_pressed("shift")` for the right case; shifted symbols and punctuation are separate keys, so they
+# get hats of their own. Ctrl+<key> shortcuts are not supported yet (no clipboard bridge), but must not type the bare
+# letter either, so they are ignored. Not available through Scratch keys at all: Tab, Alt, Meta (TurboWarp drops them).
+# Up / down arrow and page up / page down are SCROLL keys, not game keys: they send `s` events on press and nothing on
+# release (unchanged from v1.2), so they are not in key_names.
+#
+# The hats fire on press only and cannot see a release, so the render loop's key_poll watches key_pressed() for every
+# tracked key (see key_names) and finds the edges. Hat and poll share the state in key_dn (see key_mark / key_press):
+# whichever sees the down edge first sends the kd, the other keeps quiet; either way exactly one kd per press.
+# A press made with Shift or Ctrl held never becomes kd / ku: Shift gives the v1.2 `k,<upper>` press (so capitals and
+# shifted symbols still type), Ctrl is ignored. Shift ITSELF is a tracked key (kd,shift / ku,shift), so a game sees
+# Shift+1 as: kd shift, press of "!", and ku shift on release.
+proc key_find name {
+    ki = 0;
+    local i = 1;
+    repeat length key_names {
+        if ki == 0 {
+            if key_names[i] == $name {
+                ki = i;
+            }
+        }
+        i++;
+    }
+}
+
+# The hat or the poll decided how this press is handled: record it (1 = kd sent, 2 = handled without kd / ku).
+proc key_mark name, st {
+    key_find $name;
+    if ki > 0 {
+        key_dn[ki] = $st;
+    }
+}
+
+# A plain press seen by a hat: send kd unless the poll already did. (A press AND release both between two poll passes
+# and before the hat runs would send nothing -- the same press a `when key pressed` hat misses today.)
+proc key_press name {
+    key_find $name;
+    if ki > 0 {
+        if key_dn[ki] == 0 {
+            key_dn[ki] = 1;
+            key_push "kd," & $name;
+        }
+    }
+}
+
+# Called once per render-loop pass. Only the release edge is the poll's alone: a lost ku would stick.
+proc key_poll {
+    local i = 1;
+    local nm = "";
+    local now = 0;
+    local st = 0;
+    repeat length key_names {
+        nm = key_names[i];
+        now = 0;
+        if key_pressed(nm) {
+            now = 1;
+        }
+        st = key_dn[i] + 0;
+        if now == 1 and st == 0 {
+            if key_pressed("control") {
+                key_dn[i] = 2;      # Ctrl+key is ignored, as in on_key
+            } elif key_pressed("shift") and nm != "shift" {
+                key_dn[i] = 2;      # a shifted press is ONE k,<upper> press from the hat, no kd / ku for the bare key
+            } else {
+                key_dn[i] = 1;
+                key_push "kd," & nm;
+            }
+        } elif now == 0 and st == 1 {
+            key_dn[i] = 0;
+            key_push "ku," & nm;    # only after our own kd: a press the poll never saw cannot send a stray ku
+        } elif now == 0 and st == 2 {
+            key_dn[i] = 0;
+        }
+        i++;
+    }
+}
+
 proc on_key name, upper {
     if fallback == 0 {
         if key_pressed("control") {
-            # ignored on purpose
+            key_mark $name, 2;      # ignored on purpose, and the poll must not send kd / ku for it later
         } elif $name == "up arrow" {
             scroll 0 - SCROLL_STEP;
         } elif $name == "down arrow" {
@@ -819,8 +969,9 @@ proc on_key name, upper {
             scroll floor(cur_h * PAGE_STEP);
         } elif key_pressed("shift") {
             send_event "k," & $upper;
+            key_mark $name, 2;
         } else {
-            send_event "k," & $name;
+            key_press $name;
         }
     }
 }
