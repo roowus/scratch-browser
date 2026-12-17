@@ -9,7 +9,7 @@
 //    (FilteringProxy below) that checks the destination host of every HTTP request and CONNECT tunnel, including
 //    every redirect hop, workers and cross-origin iframes, and PINS the connection to the address it checked
 //    (this closes the DNS-rebinding window for browser traffic);
-//  * downloads, permissions, popups, dialogs and service workers are denied; WebRTC is restricted at launch.
+//  * downloads, permissions, dialogs and service workers are denied; WebRTC is restricted at launch. Popups never open a second page: the main page follows them (see #onPopup).
 //
 // Browser fidelity (see stealth.js): unless STEALTH=0, the driver is `patchright` (a drop-in Playwright build without the
 // automation tells: no `Runtime.enable`, no `--enable-automation`, `navigator.webdriver` false) and every session gets one
@@ -26,6 +26,7 @@ import { chromium as patchedChromium } from 'patchright';
 import sharp from 'sharp';
 import { checkUrl, normaliseInput, cachedResolver, defaultResolve } from './policy.js';
 import { stealthEnabled, buildProfile, initScript, needsInitScript, identityArgs, looksHeadless } from './stealth.js';
+import { computeView, sceneToCss, scrollSceneToCss } from './view.js';
 
 export const LIMITS = {
   minW: 160,
@@ -37,6 +38,9 @@ export const LIMITS = {
   maxWheel: 5000,
   maxStatusLength: 200,
 };
+
+/** Thrown by a capture that raced with a view change (resolution / zoom); callers simply look again. */
+export class StaleCapture extends Error {}
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const toInt = (v, fallback = 0) => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : fallback);
@@ -293,12 +297,30 @@ export class FilteringProxy {
     const up = http.request({ method: req.method, path: u.pathname + u.search, headers, agent });
     up.setTimeout(this.socketTimeoutMs, () => up.destroy());
     up.on('response', (ures) => {
-      const out = {};
-      for (const [k, v] of Object.entries(ures.headers)) if (!HOP_BY_HOP.has(k)) out[k] = v;
-      out.connection = 'close';
-      res.writeHead(ures.statusCode, out);
-      ures.pipe(res);
-      ures.on('error', () => res.destroy());
+      try {
+        const out = {};
+        for (const [k, v] of Object.entries(ures.headers)) if (!HOP_BY_HOP.has(k)) out[k] = v;
+        // llhttp accepts some invalid status lines (e.g. "HTTP/1.1 000"); ServerResponse.writeHead() throws on them.
+        // An upstream server must never be able to throw out of this callback and kill the process.
+        if (!Number.isInteger(ures.statusCode) || ures.statusCode < 100 || ures.statusCode > 999) {
+          throw new Error(`invalid upstream status ${ures.statusCode}`);
+        }
+        out.connection = 'close';
+        res.writeHead(ures.statusCode, out);
+        ures.pipe(res);
+        ures.on('error', () => res.destroy());
+      } catch {
+        ures.destroy();
+        if (!res.headersSent) {
+          try {
+            res.writeHead(502, { 'content-type': 'text/plain' }).end('bad gateway\n');
+          } catch {
+            res.destroy();
+          }
+        } else {
+          res.destroy();
+        }
+      }
     });
     up.on('error', () => (res.headersSent ? res.destroy() : res.writeHead(502).end()));
     res.on('close', () => up.destroy());
@@ -421,10 +443,15 @@ const MUTATION_COUNTER_SCRIPT = `(() => {
  *                     captureScreenshot and restarts the screencast (default 3000)
  *  screencastWatchdogMs  every this many ms, if the DOM changed but no frame arrived, verify with a real capture and restart the screencast
  *                     when it missed a change (default 2000, 0 = off)
+ *  mouseHoldMs        release a mouse button held this long without any mouse event (default 5000)
+ *  popupGestureMs     a popup (target=_blank, window.open) is followed only within this long of a button press / key (default 5000)
+ *  popupCooldownMs    after following one popup, further popups are closed for this long (default 1000)
+ *  viewSettleMs       longest wait for the page to report a new view (default 2000)
  *  debounceMs         coalesce 'dirty' events (default 40)
  *  userAgent          override the user agent string
  *  stealth            ordinary-Chrome identity (default: on unless env STEALTH=0, see stealth.js)
  *  timezoneId         override env BROWSER_TIMEZONE (default: the server's timezone). The locale is BROWSER_LOCALE (default en-US).
+ *  noCdpShot          TESTS ONLY. Never use Page.captureScreenshot: every capture takes the page.screenshot fallback
  *  dropFrames         TESTS ONLY. () => boolean; screencast frames are discarded while it returns true (simulates a stalled stream)
  *  dial               TESTS ONLY. (address, port) => [address, port]; lets the proxy connect somewhere else than the checked address
  */
@@ -462,6 +489,27 @@ export class BrowserSession extends EventEmitter {
   #wdSig = '';
   #lastAckAt = 0;
   #ackTimers = new Set();
+  // view model (docs/view-model.md, docs/view-integration.md): scene size + base + zoom -> layout / deviceScaleFactor
+  #view = null; // the newest requested view (clicks and screenshots map with it at once)
+  #viewGen = 0; // bumped synchronously by every setView(): a capture is only accepted when it did not change meanwhile
+  #base = null; // {W,H} of Full mode: the scene size of the last hello
+  #zoom = 1; // requested zoom factor
+  #screen = null; // {W,H} of window.screen (the override must carry it)
+  #viewTarget = null; // view waiting to be applied by the running apply loop
+  #viewApplied = null; // view the page is known to be in
+  #viewRunning = null; // promise of the apply loop
+  #scRunning = false; // Page.startScreencast is active on #sc
+  // mouse state
+  #held = null; // {x,y,count} (scene px of the last position) while the left button is down
+  #lastDown = { t: 0, x: 0, y: 0, count: 0 };
+  #holdTimer = null;
+  #mouseChain = Promise.resolve();
+  #lastCss = null; // CSS px position the pointer is known to be at (reset by every view change)
+  // loading progress (Playwright request events, no CDP Network domain)
+  #loadTotal = 0;
+  #loadDone = 0;
+  #loadPct = 0;
+  #loadTimer = null;
   /** Counters for diagnostics and tests. */
   scStats = { frames: 0, dirty: 0, same: 0, stale: 0, fallbacks: 0, restarts: 0, missed: 0 };
   /** Most recent request blocked by policy: {url, reason} (diagnostics and tests). */
@@ -485,6 +533,10 @@ export class BrowserSession extends EventEmitter {
       screencastWaitMs: 3000,
       screencastWatchdogMs: 2000,
       debounceMs: 40,
+      mouseHoldMs: 5000,
+      popupGestureMs: 5000,
+      popupCooldownMs: 1000,
+      viewSettleMs: 2000,
       userAgent: null,
       stealth: stealthEnabled(),
       timezoneId: undefined,
@@ -557,13 +609,23 @@ export class BrowserSession extends EventEmitter {
       await this.#context.routeWebSocket(/.*/, (ws) => this.#onWebSocket(ws));
       // Popups / extra tabs are not supported: close anything that is not our page.
       this.#context.on('page', (p) => {
-        if (this.#page && p !== this.#page) p.close().catch(() => {});
+        if (this.#page && p !== this.#page) this.#onPopup(p);
       });
       this.#page = await this.#context.newPage();
       if (profile) await this.#repairIdentity(this.#page, profile, browser);
       this.#hookPage(this.#page);
       this.#browser = browser;
       browser.on('disconnected', this.#onDisconnected);
+      // The first view: identity (scene = base = the window). Applying it now puts the identity's screen into the override, so that
+      // later switches never fall back to window.screen = 800x600, and makes #cdp the one authority over the emulation.
+      this.#screen = profile
+        ? { W: profile.screen.width, H: profile.screen.height }
+        : await this.#page.evaluate(() => ({ W: screen.width, H: screen.height })).catch(() => null);
+      this.#base = { W: this.W, H: this.H };
+      this.#zoom = 1;
+      this.#view = computeView({ scene: this.#base, base: this.#base, zoom: 1, screen: this.#screen });
+      this.#viewApplied = this.#view;
+      await this.#sendOverride(await this.#cdpSession(false), this.#view);
       if (this.#opts.screencast) await this.#startScreencast().catch(() => {});
       this.#armTimers();
       this.#status('');
@@ -585,8 +647,8 @@ export class BrowserSession extends EventEmitter {
     const userAgent = await page.evaluate(() => navigator.userAgent);
     const shell = headlessShells.has(browser) || looksHeadless({ userAgent });
     if (shell) {
-      this.#cdp ??= await this.#context.newCDPSession(page);
-      await this.#cdp.send('Emulation.setUserAgentOverride', {
+      const cdp = await this.#cdpSession();
+      await cdp.send('Emulation.setUserAgentOverride', {
         userAgent: this.#opts.userAgent ?? profile.userAgent,
         acceptLanguage: profile.acceptLanguage,
         platform: profile.platform,
@@ -646,8 +708,23 @@ export class BrowserSession extends EventEmitter {
   #hookPage(page) {
     page.on('dialog', (d) => d.dismiss().catch(() => {}));
     page.on('crash', () => this.close('page crashed'));
-    page.on('popup', (p) => p.close().catch(() => {}));
     page.on('download', (d) => d.cancel().catch(() => {}));
+    // Navigations started by the page itself (a clicked link, location.href) are "loading" too; progress counts requests.
+    page.on('request', (r) => {
+      if (this.#closed) return;
+      if (!this.#loading && r.isNavigationRequest() && r.frame() === page.mainFrame()) this.#beginLoading(r.url());
+      else if (this.#loading) {
+        this.#loadTotal++;
+      }
+    });
+    const settled = () => {
+      if (this.#loading) {
+        this.#loadDone++;
+        this.#loadProgress();
+      }
+    };
+    page.on('requestfinished', settled);
+    page.on('requestfailed', settled);
     page.on('framenavigated', (f) => {
       if (f === page.mainFrame()) {
         this.#refreshTitle();
@@ -655,6 +732,7 @@ export class BrowserSession extends EventEmitter {
       }
     });
     page.on('domcontentloaded', () => {
+      this.#endLoading(true);
       this.#refreshTitle();
       this.#markDirty();
     });
@@ -662,6 +740,36 @@ export class BrowserSession extends EventEmitter {
       this.#refreshTitle();
       this.#markDirty();
     });
+  }
+
+  #beginLoading(url) {
+    this.#loading = url;
+    this.#loadTotal = 0;
+    this.#loadDone = 0;
+    this.#loadPct = 0;
+    clearTimeout(this.#loadTimer);
+    // Safety: a navigation that never commits (HTTP 204, an aborted download) fires no load event; do not show "loading" for ever.
+    this.#loadTimer = setTimeout(() => this.#endLoading(true), this.#opts.navigationTimeoutMs + 2000);
+    this.#loadTimer.unref?.();
+    this.#status();
+  }
+
+  #endLoading(announce = false) {
+    clearTimeout(this.#loadTimer);
+    this.#loadTimer = null;
+    if (!this.#loading) return;
+    this.#loading = null;
+    this.#loadPct = 0;
+    if (announce && !this.#closed) this.#status();
+  }
+
+  #loadProgress() {
+    if (!this.#loading || this.#loadTotal === 0) return;
+    const pct = Math.min(90, Math.floor((100 * this.#loadDone) / this.#loadTotal / 5) * 5);
+    if (pct > this.#loadPct) {
+      this.#loadPct = pct;
+      this.#status();
+    }
   }
 
   #refreshTitle() {
@@ -707,7 +815,7 @@ export class BrowserSession extends EventEmitter {
   /** Polling is only needed when frames are not pushed to us (screencast off, or it could not be started). */
   #armPoll() {
     const { pollMs } = this.#opts;
-    const needed = pollMs > 0 && (!this.#opts.screencast || this.#scBroken);
+    const needed = pollMs > 0 && !this.#scMode();
     if (needed && !this.#pollTimer) {
       this.#pollTimer = setInterval(() => this.#poll(), pollMs);
       this.#pollTimer.unref?.();
@@ -748,8 +856,7 @@ export class BrowserSession extends EventEmitter {
   async #checkHeap() {
     if (this.#closed || !this.#page) return;
     try {
-      this.#cdp ??= await this.#context.newCDPSession(this.#page);
-      const { metrics } = await this.#cdp.send('Performance.getMetrics');
+      const { metrics } = await (await this.#cdpSession()).send('Performance.getMetrics');
       const heap = metrics.find((m) => m.name === 'JSHeapUsedSize')?.value ?? 0;
       if (heap > this.#opts.maxHeapBytes) await this.close('page memory limit exceeded');
     } catch {
@@ -769,11 +876,15 @@ export class BrowserSession extends EventEmitter {
     }
   }
 
-  /** `"<title> - <url>"`, or `"loading <url>..."`, at most 200 chars, no control characters. */
+  /**
+   * `"<title> - <url>"`, or `"loading [<pct>% ]<url>"`, at most 200 chars, no control characters. While a navigation is in progress the text
+   * STARTS WITH `loading ` (the project shows a progress bar); the optional percentage is finished/total requests since the navigation
+   * began in steps of 5, monotonic, capped at 90 until the page has loaded (Playwright request events, no CDP Network domain).
+   */
   status() {
     let s;
     const url = this.#page?.url?.() ?? '';
-    if (this.#loading) s = `loading ${this.#loading}...`;
+    if (this.#loading) s = `loading ${this.#loadPct > 0 ? `${this.#loadPct}% ` : ''}${this.#loading}`;
     else if (url.startsWith('chrome-error:')) s = `failed to load ${this.#requestedUrl}`;
     else if (!url || url === 'about:blank') s = this.#title ? this.#title : 'about:blank';
     else s = `${this.#title} - ${url}`;
@@ -786,10 +897,57 @@ export class BrowserSession extends EventEmitter {
   // Actions
   // -------------------------------------------------------------------------------------------
 
-  #ready() {
+  /** Throws when the session is gone. `user` = this call is a user action (resets the idle timer); captures are not and must not keep an unattended session alive. */
+  #ready(user = true) {
     if (this.#closed || !this.#page) throw new Error('session not running');
-    this.#touch();
+    if (user) this.#touch();
     return this.#page;
+  }
+
+  // Popups (target=_blank, window.open): there is only ever one page. The popup's URL is taken, the popup closed and the MAIN page
+  // navigates there (the normal navigate() path: policy, status, loading). Guards: only within popupGestureMs of a user action
+  // (a page cannot navigate the session away on its own timers), one popup at a time, then popupCooldownMs of silence (a storm of
+  // window.open calls: the first one wins, the rest are closed), and none while a navigation is in flight (that navigation wins).
+  #popupBusy = false;
+  #popupUntil = 0;
+  #userAt = 0; // last input gesture (button press / release, key, typed text); navigating by itself is not one
+  #onPopup(p) {
+    const now = Date.now();
+    const ok = !this.#closed && !this.#popupBusy && !this.#navigating && now >= this.#popupUntil && now - this.#userAt <= this.#opts.popupGestureMs;
+    if (!ok) {
+      p.close().catch(() => {});
+      return;
+    }
+    this.#popupBusy = true;
+    this.#popupUntil = now + this.#opts.popupCooldownMs;
+    void (async () => {
+      let target = '';
+      try {
+        target = await new Promise((resolve) => {
+          const done = (u) => {
+            clearTimeout(timer);
+            resolve(u);
+          };
+          const timer = setTimeout(() => done(''), 2000);
+          const known = p.url();
+          if (known && known !== 'about:blank') return done(known);
+          // the first navigation request of the popup (before it commits, and even if policy refuses it later)
+          p.on('request', (r) => r.isNavigationRequest() && r.frame() === p.mainFrame() && r.url() !== 'about:blank' && done(r.url()));
+          p.on('close', () => done(''));
+        });
+      } catch {
+        /* the popup is gone */
+      }
+      await p.close().catch(() => {});
+      this.#popupBusy = false;
+      if (this.#closed || !/^https?:\/\//i.test(target) || this.#navigating) return;
+      try {
+        const r = await this.navigate(target);
+        if (!r.ok) this.#status();
+      } catch {
+        /* session closed meanwhile */
+      }
+    })();
   }
 
   /** Run a history / reload / goto navigation under the one-at-a-time lock. */
@@ -799,6 +957,7 @@ export class BrowserSession extends EventEmitter {
     this.#navigating = true;
     this.lastBlocked = null;
     try {
+      await this.#releaseMouse(); // a held button must not survive a navigation
       await fn(this.#page);
       return { ok: true, url: this.#page.url() };
     } catch (err) {
@@ -807,7 +966,7 @@ export class BrowserSession extends EventEmitter {
       return { ok: false, error: blocked ?? String(err?.message ?? err).split('\n')[0] };
     } finally {
       this.#navigating = false;
-      this.#loading = null;
+      this.#endLoading();
       if (!this.#closed) {
         this.#refreshTitle();
         this.#status();
@@ -832,8 +991,7 @@ export class BrowserSession extends EventEmitter {
     }
     return this.#navigation('goto', async (page) => {
       this.#requestedUrl = checked.url;
-      this.#loading = checked.url;
-      this.#status();
+      this.#beginLoading(checked.url);
       await page.goto(checked.url, { timeout: this.#opts.navigationTimeoutMs, waitUntil: 'domcontentloaded' });
     });
   }
@@ -850,32 +1008,303 @@ export class BrowserSession extends EventEmitter {
     return this.#navigation('reload', (p) => p.reload({ timeout: this.#opts.navigationTimeoutMs, waitUntil: 'domcontentloaded' }));
   }
 
-  async resize(W, H) {
-    const page = this.#ready();
-    const size = BrowserSession.clampSize(W, H);
-    // A frame of the old size must never be returned once resize() was called: forget it now; new ones are accepted by size only.
-    if (size.W !== this.W || size.H !== this.H) this.#latest = null;
-    this.W = size.W;
-    this.H = size.H;
-    await page.setViewportSize({ width: this.W, height: this.H });
-    this.#markDirty();
+  // -------------------------------------------------------------------------------------------
+  // View: resolution and zoom (docs/view-model.md, docs/view-integration.md)
+  // -------------------------------------------------------------------------------------------
+
+  /** The one CDP session that owns the emulation override. A recreated session gets the current view again (a detach clears it). */
+  #cdpMaking = null;
+  #cdpSession(reapply = true) {
+    if (this.#cdp) return Promise.resolve(this.#cdp);
+    return (this.#cdpMaking ??= (async () => {
+      try {
+        const cdp = await this.#context.newCDPSession(this.#page);
+        this.#cdp = cdp;
+        if (reapply && this.#viewApplied) await this.#sendOverride(cdp, this.#viewApplied);
+        return cdp;
+      } finally {
+        this.#cdpMaking = null;
+      }
+    })());
   }
 
+  #sendOverride(cdp, view) {
+    return cdp.send('Emulation.setDeviceMetricsOverride', view.override);
+  }
+
+  #dropCdp() {
+    const dead = this.#cdp;
+    this.#cdp = null;
+    dead?.detach().catch(() => {});
+  }
+
+  /** The current view ({scene, base, zoom, layout, deviceScaleFactor, ...}, see view.js) or null before start(). */
+  get view() {
+    return this.#view;
+  }
+
+  get zoom() {
+    return this.#view?.zoom ?? 1;
+  }
+
+  /** Full-mode scene size {W,H} (the `h` size); the resolution divisor of a scene is base.W / scene.W. */
+  get base() {
+    return this.#base ? { ...this.#base } : null;
+  }
+
+  /** Resolution 1 and zoom 1 and no cropping: the only view whose screencast frames are exactly the scene. */
+  #identity() {
+    const v = this.#view;
+    return !v || (v.divisor === 1 && v.zoom === 1 && !v.crop && v.layout.W === v.scene.W && v.layout.H === v.scene.H);
+  }
+
+  /** Are screencast frames the capture source right now? */
+  #scMode() {
+    return this.#opts.screencast && !this.#scBroken && this.#identity();
+  }
+
+  /**
+   * Atomically switch the view: scene size W x H (what screenshots come out as), base (Full mode size; the layout at zoom 100 %) and zoom.
+   * Omitted fields keep their value. Applies page.setViewportSize(layout) and Emulation.setDeviceMetricsOverride on #cdp, waits until the
+   * page reports the new layout, clears the cached frame, and bumps a generation counter so no screenshot of the previous view is ever
+   * accepted. Requests that arrive while one is applying are coalesced (the newest wins). Resolves with the requested view once the page
+   * has settled in the newest one.
+   */
+  async setView({ W, H, base, zoom } = {}) {
+    this.#ready();
+    const scene = BrowserSession.clampSize(W ?? this.W, H ?? this.H);
+    if (base) this.#base = BrowserSession.clampSize(base.W, base.H);
+    if (zoom !== undefined && zoom !== null) this.#zoom = Number(zoom) > 0 ? Number(zoom) : 1;
+    const view = computeView({ scene, base: this.#base ?? scene, zoom: this.#zoom, screen: this.#screen });
+    this.#viewGen++;
+    this.#latest = null; // a frame of the previous view must never be returned
+    this.W = view.scene.W;
+    this.H = view.scene.H;
+    this.#view = view;
+    this.#lastCss = null;
+    void this.#releaseMouse(); // a drag cannot survive a change of geometry
+    this.#viewTarget = view;
+    this.#viewRunning ??= this.#applyLoop().finally(() => (this.#viewRunning = null));
+    await this.#viewRunning;
+    return view;
+  }
+
+  /** Legacy window resize: the scene IS the layout (resolution 1), zoom is kept. */
+  async resize(W, H) {
+    this.#ready();
+    const size = BrowserSession.clampSize(W, H);
+    return this.setView({ W: size.W, H: size.H, base: size });
+  }
+
+  async #applyLoop() {
+    try {
+      while (this.#viewTarget && this.#viewTarget !== this.#viewApplied) {
+        const v = this.#viewTarget;
+        const page = this.#page;
+        if (this.#closed || !page) return;
+        // Playwright's own bookkeeping first (window bounds, page.viewportSize()), our override last: it is the authority.
+        await page.setViewportSize({ width: v.layout.W, height: v.layout.H });
+        const cdp = await this.#cdpSession(false);
+        await this.#sendOverride(cdp, v);
+        this.#viewApplied = v;
+        await this.#settleView(v);
+        if (this.#viewTarget === v) this.#viewTarget = null;
+      }
+    } finally {
+      this.#viewTarget = null;
+      if (!this.#closed) {
+        await this.#syncScreencast().catch(() => {});
+        this.#armPoll();
+        this.#markDirty();
+      }
+    }
+  }
+
+  /** Wait until the page reports the new layout size and device pixel ratio and has painted twice (bounded: a navigating page may not answer). */
+  async #settleView(v) {
+    const f32 = Math.fround(v.deviceScaleFactor);
+    const deadline = Date.now() + this.#opts.viewSettleMs;
+    while (!this.#closed && Date.now() < deadline) {
+      try {
+        const ok = await Promise.race([
+          this.#page.evaluate(
+            ([w, h, d]) =>
+              innerWidth === w && innerHeight === h && Math.abs(devicePixelRatio - d) < 1e-4 * Math.max(1, d) &&
+              new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))),
+            [v.layout.W, v.layout.H, f32],
+          ),
+          new Promise((r) => setTimeout(r, 500, false)),
+        ]);
+        if (ok) return;
+      } catch {
+        /* the page is navigating: look again */
+      }
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  }
+
+  /** Screencast frames are layout-sized, so the screencast only runs for the identity view; other views poll and use captureScreenshot. */
+  async #syncScreencast() {
+    if (!this.#opts.screencast || this.#closed || !this.#page) return;
+    if (this.#identity()) {
+      if (!this.#scRunning || this.#scBroken) await this.#startScreencast().catch(() => {});
+    } else if (this.#scRunning) {
+      await this.#stopScreencast();
+    }
+  }
+
+  async #stopScreencast() {
+    await this.#scStarting?.catch(() => {});
+    this.#scRunning = false;
+    this.#latest = null;
+    try {
+      await Promise.race([this.#sc?.send('Page.stopScreencast'), new Promise((r) => setTimeout(r, 1000))]);
+    } catch {
+      /* the session may be dead */
+    }
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Mouse
+  // -------------------------------------------------------------------------------------------
+
+  /** Mouse operations run strictly one after the other (a drag is a sequence of moves between a down and an up). */
+  #mouseOp(fn) {
+    const run = this.#mouseChain.then(fn);
+    this.#mouseChain = run.catch(() => {});
+    return run;
+  }
+
+  #armHold() {
+    clearTimeout(this.#holdTimer);
+    this.#holdTimer = null;
+    if (!this.#held || this.#opts.mouseHoldMs <= 0) return;
+    this.#holdTimer = setTimeout(() => {
+      this.#holdTimer = null;
+      void this.#releaseMouse();
+    }, this.#opts.mouseHoldMs);
+    this.#holdTimer.unref?.();
+  }
+
+  /** Release a held button (safety: lost `u`, resize, navigation, close). No-op when nothing is held. */
+  #releaseMouse() {
+    if (!this.#held) return Promise.resolve();
+    clearTimeout(this.#holdTimer);
+    this.#holdTimer = null;
+    const held = this.#held;
+    this.#held = null; // synchronously: a `u` that follows finds nothing to release
+    return this.#mouseOp(async () => {
+      const page = this.#page;
+      if (this.#closed || !page) return;
+      try {
+        await page.mouse.up({ button: 'left', clickCount: held.count });
+      } catch {
+        /* page gone */
+      }
+      this.#markDirty();
+    });
+  }
+
+  /** Move the (Playwright) mouse to scene px (x, y), with intermediate moves while the button is down so drag handlers see motion. */
+  async #moveTo(x, y) {
+    const page = this.#page;
+    const p = sceneToCss(x, y, this.#view);
+    let steps = 1;
+    if (this.#held) {
+      const d = Math.hypot(x - this.#held.x, y - this.#held.y);
+      steps = clamp(Math.ceil(d / 16), 1, 30);
+    }
+    // A move to where the pointer already is changes nothing (the press that follows carries the position): skip it.
+    if (steps > 1 || !this.#lastCss || this.#lastCss.x !== p.x || this.#lastCss.y !== p.y) await page.mouse.move(p.x, p.y, { steps });
+    this.#lastCss = p;
+    if (this.#held) {
+      this.#held.x = x;
+      this.#held.y = y;
+    }
+    return p;
+  }
+
+  /** Button down at scene px (x, y). A down while one is held releases first; two downs within 400 ms / 4 px are a double click. */
+  async mouseDown(x, y, { quiet = false } = {}) {
+    this.#ready();
+    const sx = toInt(x);
+    const sy = toInt(y);
+    return this.#mouseOp(async () => {
+      const page = this.#ready();
+      if (this.#held) {
+        const h = this.#held;
+        this.#held = null;
+        await page.mouse.up({ button: 'left', clickCount: h.count }).catch(() => {});
+      }
+      await this.#moveTo(sx, sy);
+      this.#userAt = Date.now();
+      const now = Date.now();
+      const prev = this.#lastDown;
+      const again = now - prev.t <= 400 && Math.abs(sx - prev.x) <= 4 && Math.abs(sy - prev.y) <= 4;
+      const count = again ? Math.min(3, prev.count + 1) : 1;
+      this.#lastDown = { t: now, x: sx, y: sy, count };
+      this.#held = { x: sx, y: sy, count };
+      this.#armHold();
+      try {
+        await page.mouse.down({ button: 'left', clickCount: count });
+      } finally {
+        if (!quiet) this.#markDirty();
+      }
+    });
+  }
+
+  /** Pointer moved to scene px (x, y): hover, or a drag while the button is down. */
+  async mouseMove(x, y) {
+    this.#ready();
+    const sx = toInt(x);
+    const sy = toInt(y);
+    return this.#mouseOp(async () => {
+      this.#ready();
+      try {
+        await this.#moveTo(sx, sy);
+      } finally {
+        if (this.#held) this.#armHold();
+        this.#markDirty(); // hover / drag effects often change CSS only, which the mutation counter does not see
+      }
+    });
+  }
+
+  /** Button up at scene px (x, y). Without a button down it is just a move. */
+  async mouseUp(x, y) {
+    this.#ready();
+    const sx = toInt(x);
+    const sy = toInt(y);
+    return this.#mouseOp(async () => {
+      const page = this.#ready();
+      try {
+        await this.#moveTo(sx, sy);
+        const h = this.#held;
+        if (!h) return;
+        this.#userAt = Date.now();
+        this.#held = null;
+        clearTimeout(this.#holdTimer);
+        this.#holdTimer = null;
+        await page.mouse.up({ button: 'left', clickCount: h.count });
+      } finally {
+        this.#markDirty();
+      }
+    });
+  }
+
+  /** Legacy `c,x,y`: a press and a release. */
   async click(x, y) {
-    const page = this.#ready();
-    const cx = clamp(toInt(x), 0, this.W - 1);
-    const cy = clamp(toInt(y), 0, this.H - 1);
-    await page.mouse.click(cx, cy);
-    this.#markDirty();
+    await this.mouseDown(x, y, { quiet: true });
+    await this.mouseUp(x, y);
   }
 
   async scroll(x, y, dy) {
     const page = this.#ready();
-    const cx = clamp(toInt(x), 0, this.W - 1);
-    const cy = clamp(toInt(y), 0, this.H - 1);
-    const d = clamp(toInt(dy), -LIMITS.maxWheel, LIMITS.maxWheel);
-    await page.mouse.move(cx, cy);
-    await page.mouse.wheel(0, d);
+    const p = sceneToCss(x, y, this.#view);
+    const d = clamp(scrollSceneToCss(toInt(dy), this.#view), -LIMITS.maxWheel, LIMITS.maxWheel);
+    await this.#mouseOp(async () => {
+      await page.mouse.move(p.x, p.y);
+      await page.mouse.wheel(0, d);
+    });
     this.#markDirty();
   }
 
@@ -884,6 +1313,7 @@ export class BrowserSession extends EventEmitter {
     const page = this.#ready();
     const key = mapKey(scratchKeyName);
     if (key === null) return false;
+    this.#userAt = Date.now();
     await page.keyboard.press(key);
     this.#markDirty();
     return true;
@@ -893,6 +1323,7 @@ export class BrowserSession extends EventEmitter {
     const page = this.#ready();
     const s = String(text ?? '').slice(0, LIMITS.maxTypeLength);
     if (s === '') return;
+    this.#userAt = Date.now();
     await page.keyboard.type(s);
     this.#markDirty();
   }
@@ -901,49 +1332,104 @@ export class BrowserSession extends EventEmitter {
   // Capture
   // -------------------------------------------------------------------------------------------
 
-  /** One real capture through CDP (or Playwright when the CDP reply is lost): {W, H, rgb, png}. Never touches the screencast. */
-  async #captureShot() {
-    const page = this.#ready();
-    let png;
+  /** One CDP capture of the CURRENT view (on #cdp, the session that holds the override); {png} or null when the reply is lost. */
+  async #cdpShot(view) {
+    // A screenshot requested while the page reloads / navigates to the same URL can lose its reply: the CDP promise then NEVER
+    // settles and the whole session freezes (docs/latency-findings.md, Result 2). Give up after 3 s and use Playwright's own path.
+    let timer;
     try {
-      // CDP PNG with optimizeForSpeed: pixel-identical to page.screenshot but 1.2x to 2.1x faster (docs/perf.md section 2)
-      this.#cdp ??= await this.#context.newCDPSession(page);
-      // A screenshot requested while the page reloads / navigates to the same URL can lose its reply: the CDP promise then NEVER
-      // settles and the whole session freezes (docs/latency-findings.md, Result 2). Give up after 3 s and use Playwright's own path.
-      let timer;
+      if (this.#opts.noCdpShot) return null; // TESTS ONLY: exercise the page.screenshot fallback
+      const cdp = await this.#cdpSession();
+      // CDP PNG with optimizeForSpeed: pixel-identical to page.screenshot but 1.2x to 2.1x faster (docs/perf.md section 2).
+      // `clip` makes Chromium return exactly the scene when the device size is a little larger (non-integer base / zoom).
       const shot = await Promise.race([
-        this.#cdp.send('Page.captureScreenshot', {
+        cdp.send('Page.captureScreenshot', {
           format: 'png',
           optimizeForSpeed: true,
           fromSurface: true,
           captureBeyondViewport: false,
+          ...(view.clip ? { clip: view.clip } : {}),
         }),
         new Promise((_, rej) => (timer = setTimeout(() => rej(new Error('CDP screenshot timed out')), 3000))),
-      ]).finally(() => clearTimeout(timer));
-      png = Buffer.from(shot.data, 'base64');
-    } catch {
-      png = await page.screenshot({ type: 'png', timeout: 5000, animations: 'allow', caret: 'hide' });
+      ]);
+      return Buffer.from(shot.data, 'base64');
+    } catch (err) {
+      if (!/timed out/.test(String(err?.message))) this.#dropCdp(); // a dead session is recreated (and the view re-applied) next time
+      return null;
+    } finally {
+      clearTimeout(timer);
     }
-    return { ...(await decodePng(png)), png };
   }
 
   /**
-   * Viewport-sized RGB screenshot (3 bytes per pixel, row-major, no alpha): {W, H, rgb}.
-   * In screencast mode this is the newest frame Chromium pushed (waiting briefly for one of the CURRENT viewport size after a
+   * Fallback when the CDP reply is lost: Playwright's page.screenshot with scale 'css' (sized by ITS session, i.e. layout CSS px, whatever
+   * the device scale factor of our override), cropped to the scene area and resampled to exactly W x H. Degraded, but never a frozen session.
+   */
+  async #playwrightShot(view) {
+    const png = await this.#page.screenshot({ type: 'png', timeout: 5000, animations: 'allow', caret: 'hide', scale: 'css' });
+    const size = pngSize(png);
+    if (size && size.W === view.scene.W && size.H === view.scene.H) return png;
+    if (!size) return png;
+    const k = size.W / view.layout.W;
+    const w = clamp(Math.round(view.scene.W * view.cssPerScenePx * k), 1, size.W);
+    const h = clamp(Math.round(view.scene.H * view.cssPerScenePx * k), 1, size.H);
+    return sharp(png).extract({ left: 0, top: 0, width: w, height: h }).resize(view.scene.W, view.scene.H, { fit: 'fill', kernel: 'nearest' }).png().toBuffer();
+  }
+
+  /**
+   * One real capture of the current view: {W, H, rgb, png}, EXACTLY the scene size. Never touches the screencast. A capture that raced
+   * with a view change (generation counter, checked after the CDP reply and after the decode) or has the wrong size is thrown away and
+   * taken again; after a few tries StaleCapture is thrown (the caller looks again later).
+   */
+  async #captureShot() {
+    this.#ready(false);
+    let err;
+    for (let tries = 0; tries < 5; tries++) {
+      if (this.#viewRunning) await this.#viewRunning.catch(() => {});
+      this.#ready(false);
+      const gen = this.#viewGen;
+      const view = this.#view;
+      let png = await this.#cdpShot(view);
+      if (gen !== this.#viewGen) {
+        err = new StaleCapture('view changed while capturing');
+        continue;
+      }
+      png ??= await this.#playwrightShot(view);
+      const decoded = await decodePng(png);
+      if (gen !== this.#viewGen) {
+        err = new StaleCapture('view changed while decoding');
+        continue;
+      }
+      if (decoded.W !== view.scene.W || decoded.H !== view.scene.H) {
+        err = new StaleCapture(`got ${decoded.W}x${decoded.H}, want ${view.scene.W}x${view.scene.H}`);
+        await new Promise((r) => setTimeout(r, 20));
+        continue;
+      }
+      return { ...decoded, png };
+    }
+    throw err;
+  }
+
+  /**
+   * Viewport-sized RGB screenshot (3 bytes per pixel, row-major, no alpha): {W, H, rgb}, always exactly the scene size.
+   * In screencast mode (identity view only) this is the newest frame Chromium pushed (waiting briefly for one of the CURRENT size after a
    * resize, `frame` = its counter); the returned `rgb` may be shared with other callers, treat it as read-only.
    */
   async screenshot() {
-    this.#ready();
-    if (this.#opts.screencast && !this.#scBroken) {
+    this.#ready(false); // a capture is not a user action: an unattended page that animates must not keep the session alive
+    if (this.#viewRunning) await this.#viewRunning.catch(() => {});
+    if (this.#scMode()) {
       for (let tries = 0; tries < 3 && !this.#closed; tries++) {
         const frame = (await this.#waitFrame(this.#opts.screencastWaitMs)) && (await this.latestFrame());
-        if (frame && frame.W === this.W && frame.H === this.H) return frame; // (a resize can overtake the decode)
+        if (frame && frame.W === this.W && frame.H === this.H && this.#identity()) return frame; // (a resize can overtake the decode)
         if (!frame) break;
       }
       if (this.#closed) throw new Error('session closed');
-      // No usable frame in time (lost, or the screencast died): take a real screenshot and start the screencast over.
-      this.scStats.fallbacks++;
-      this.#restartScreencast().catch(() => {});
+      if (this.#scMode()) {
+        // No usable frame in time (lost, or the screencast died): take a real screenshot and start the screencast over.
+        this.scStats.fallbacks++;
+        this.#restartScreencast().catch(() => {});
+      }
     }
     const { W, H, rgb } = await this.#captureShot();
     return { W, H, rgb };
@@ -992,6 +1478,7 @@ export class BrowserSession extends EventEmitter {
   #startScreencast() {
     return (this.#scStarting ??= (async () => {
       try {
+        if (!this.#identity()) return; // frames are layout-sized: only the identity view can use them (see #identity)
         const page = this.#page;
         if (!this.#sc) {
           const cdp = await this.#context.newCDPSession(page);
@@ -1000,9 +1487,11 @@ export class BrowserSession extends EventEmitter {
         }
         this.#latest = null;
         // The maximum is the largest viewport we allow, so frames are never scaled down: they are exactly the viewport size.
+        this.#scRunning = true;
         await this.#sc.send('Page.startScreencast', { format: 'png', maxWidth: LIMITS.maxW, maxHeight: LIMITS.maxH, everyNthFrame: 1 });
         this.#scBroken = false;
       } catch (err) {
+        this.#scRunning = false;
         this.#scBroken = true;
         throw err;
       } finally {
@@ -1014,7 +1503,7 @@ export class BrowserSession extends EventEmitter {
 
   /** Stop and start again (a fresh first frame follows at once even on a static page). A broken session gets a new CDP session. */
   async #restartScreencast() {
-    if (this.#closed || !this.#page) return;
+    if (this.#closed || !this.#page || !this.#identity()) return;
     await this.#scStarting?.catch(() => {});
     this.scStats.restarts++;
     try {
@@ -1046,7 +1535,7 @@ export class BrowserSession extends EventEmitter {
       const timer = setTimeout(() => (this.#ackTimers.delete(timer), ack()), at - t);
       this.#ackTimers.add(timer);
     }
-    if (this.#closed || cdp !== this.#sc || this.#opts.dropFrames?.()) return;
+    if (this.#closed || cdp !== this.#sc || !this.#scRunning || !this.#identity() || this.#opts.dropFrames?.()) return;
     this.scStats.frames++;
     const png = Buffer.from(ev.data, 'base64');
     const size = pngSize(png);
@@ -1074,7 +1563,7 @@ export class BrowserSession extends EventEmitter {
    */
   #scVerifying = false;
   async #watchdog() {
-    if (this.#closed || !this.#page || this.#scVerifying) return;
+    if (this.#closed || !this.#page || this.#scVerifying || this.#viewRunning || !this.#identity()) return;
     this.#scVerifying = true;
     try {
       if (this.#scBroken) {
@@ -1114,6 +1603,9 @@ export class BrowserSession extends EventEmitter {
     clearInterval(this.#heapTimer);
     clearInterval(this.#scWatchdog);
     clearTimeout(this.#idleTimer);
+    clearTimeout(this.#holdTimer);
+    clearTimeout(this.#loadTimer);
+    this.#held = null;
     this.#latest = null;
     for (const t of this.#ackTimers) clearTimeout(t);
     this.#ackTimers.clear();

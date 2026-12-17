@@ -138,7 +138,15 @@ export function renderBench(html) {
  */
 export function createPlayerHandler(file, benchFile) {
   return (req, res) => {
-    const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
+    let pathname;
+    try {
+      pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
+    } catch {
+      // A malformed request target (bots do send these) must be a 400, not an uncaught exception that kills the server.
+      res.writeHead(400, { 'content-type': 'text/plain' });
+      res.end('bad request\n');
+      return;
+    }
     let render;
     let what;
     let source;

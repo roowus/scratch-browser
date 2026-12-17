@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
@@ -123,5 +124,41 @@ test('without a benchmark file configured, /bench is a plain 404', async () => {
   const server = await startCloudServer({ port: 0, httpHandler: createPlayerHandler(player) });
   assert.equal((await fetch(`http://127.0.0.1:${server.port}/bench`)).status, 404);
   assert.equal((await fetch(`http://127.0.0.1:${server.port}/`)).status, 200);
+  await server.close();
+});
+
+test('a malformed request target is a 400 and does not take the server down', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'player-test-'));
+  const file = path.join(dir, 'browser.html');
+  fs.writeFileSync(file, PAGE);
+  const server = await startCloudServer({ port: 0, httpHandler: createPlayerHandler(file) });
+  const reply = await new Promise((resolve, reject) => {
+    const socket = net.connect(server.port, '127.0.0.1', () => {
+      socket.write('GET http://[ HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n');
+    });
+    let data = '';
+    socket.setEncoding('utf8');
+    socket.on('data', (d) => (data += d));
+    socket.on('end', () => resolve(data));
+    socket.on('error', reject);
+  });
+  assert.match(reply, /^HTTP\/1\.1 400 /);
+  assert.equal((await fetch(`http://127.0.0.1:${server.port}/`)).status, 200, 'the server is still alive');
+  fs.unlinkSync(file);
+  await server.close();
+});
+
+test('an http handler that throws returns 500 and the server stays up', async () => {
+  const server = await startCloudServer({
+    port: 0,
+    httpHandler() {
+      throw new Error('handler bug');
+    },
+  });
+  for (let i = 0; i < 2; i++) {
+    const res = await fetch(`http://127.0.0.1:${server.port}/`);
+    assert.equal(res.status, 500);
+    assert.match(await res.text(), /internal error/);
+  }
   await server.close();
 });

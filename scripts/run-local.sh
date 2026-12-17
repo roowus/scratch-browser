@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Build the Scratch project, package it as a player page, and start the server (which also serves the page).
-#   scripts/run-local.sh     then open  http://127.0.0.1:9080/   (on a remote machine: SSH tunnel, see below)
-#                            and  http://127.0.0.1:9080/bench  for the pen speed test (docs/bench.md; measures YOUR GPU)
-# Remote machine:  on your own computer run   ssh -L 9080:127.0.0.1:9080 <remote-host>   and open http://127.0.0.1:9080/
-# Env: PORT (9080) | HOST (127.0.0.1; 0.0.0.0 exposes it to the network) | START_URL | MAX_SESSIONS | ALLOW_PRIVATE=1 (dev only)
+#   scripts/run-local.sh     then open  http://127.0.0.1:9091/   (on a remote machine: SSH tunnel, see below)
+#                            and  http://127.0.0.1:9091/bench  for the pen speed test (docs/bench.md; measures YOUR GPU)
+# Remote machine:  on your own computer run   ssh -L 9091:127.0.0.1:9091 <remote-host>   and open http://127.0.0.1:9091/
+# Env: PORT (9091) | HOST (127.0.0.1; 0.0.0.0 exposes it to the network) | START_URL | MAX_SESSIONS | ALLOW_PRIVATE=1 (dev only)
 #      OUT (~/scratch-browser-demo/browser.html): a second, standalone copy for file:// use on the SAME machine
 #      CLOUD_URL (ws://127.0.0.1:$PORT): the address that standalone copy connects to
 set -euo pipefail
@@ -11,7 +11,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 # user-space toolchain locations used on the dev machine (harmless if they do not exist)
-export PATH="$HOME/.local/opt/node/bin:$HOME/.local/opt/goboscript:$PATH"
+export PATH="$HOME/.local/share/pi-node/current/bin:$HOME/.local/opt/node/bin:$HOME/.local/opt/goboscript:$PATH"
 LIBS="$HOME/.local/opt/chromium-libs/usr/lib/x86_64-linux-gnu"
 [ -d "$LIBS" ] && export LD_LIBRARY_PATH="$LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
@@ -22,7 +22,7 @@ export SCREENCAST="${SCREENCAST:-1}"
 export SCREENCAST_MIN_MS="${SCREENCAST_MIN_MS:-33}"
 export WS_DEFLATE="${WS_DEFLATE:-1}"
 
-PORT="${PORT:-9080}"
+PORT="${PORT:-9091}"
 CLOUD_URL="${CLOUD_URL:-ws://127.0.0.1:$PORT}"
 OUT="${OUT:-$HOME/scratch-browser-demo/browser.html}"
 SB3="${TMPDIR:-/tmp}/scratch-browser.sb3"

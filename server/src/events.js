@@ -28,6 +28,7 @@ export const EVENT_TYPES = {
     { name: 'W', kind: INT, min: 1, max: 9999 },
     { name: 'H', kind: INT, min: 1, max: 9999 },
     { name: 'K', kind: INT, min: 1, max: 7, optional: true }, // ring slots the project has (f0..f{K-1}); missing = 1 (old project)
+    { name: 'zoom', kind: INT, min: 25, max: 500, optional: true }, // the project's zoom (100 on restart); reconnect restores it
   ],
   a: [{ name: 'seq', kind: INT, min: 0, max: 2 ** 31 - 1 }],
   n: [{ name: 'url', kind: STR }],
@@ -55,6 +56,8 @@ export const EVENT_TYPES = {
     { name: 'x', kind: INT, min: -9999, max: 9999 },
     { name: 'y', kind: INT, min: -9999, max: 9999 },
   ],
+  // page zoom in percent (Chrome presets 25..500); the server snaps to the view model's limits
+  z: [{ name: 'percent', kind: INT, min: 25, max: 500 }],
   k: [{ name: 'key', kind: STR }],
   t: [{ name: 'text', kind: STR }],
   b: [],

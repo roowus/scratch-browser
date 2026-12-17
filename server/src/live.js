@@ -47,6 +47,10 @@ export class LiveSession {
     this.session = null;
     this.W = 0;
     this.H = 0;
+    this.base = null; // {W,H}: the scene size of the first `h` after a project (re)start = "Full" (docs/view-model.md)
+    this.zoom = 100; // percent (`z` event); each `h` carries the project's zoom so reconnects restore it
+    this.viewKey = ''; // `${W}x${H}|${base}|${zoom}` of the view the session was last asked for
+    this.viewGen = 0; // bumped before and after every view change: a screenshot that spans one is never used
     this.speculate = opts.speculate ?? false; // capture even when the window is full (the diff then waits, stale, for the next ack)
     this.maxWindow = Math.max(1, opts.maxWindow ?? MAX_RING); // cap on unacked frames, whatever the project's ring (1 = no pipelining)
     this.K = 1; // ring slots the project has (its `h` event says; a project that does not say has only f0)
@@ -71,7 +75,10 @@ export class LiveSession {
     this.refineQueue = [];
     this.settleTimer = null;
     this.chain = Promise.resolve();
-    this.resizeChain = Promise.resolve(); // resizes run in order among themselves but never wait behind a slow navigation
+    this.resizeChain = Promise.resolve(); // resizes and zoom changes run in order among themselves but never wait behind a slow navigation
+    this.mouseQueue = []; // d / m / u in order, on their own queue (never behind a navigation); a pending `m` is replaced by a newer one
+    this.mouseBusy = false;
+    this.resetSeq = false;
     this.stats = { frames: 0, digits: 0, captures: 0, maxInFlight: 0 };
 
     conn.on('ready', () => conn.send([['☁ f0', '0'], ['☁ seq', '0'], ['☁ ev', ''], ['☁ st', 'waiting for the project...']]));
@@ -101,11 +108,38 @@ export class LiveSession {
     const maxId = parsed.events.reduce((m, e) => Math.max(m, e.id), 0);
     // Snapshots only ever grow in id. A snapshot whose highest id is LOWER than what we have processed means the
     // project restarted (ids count from 1 again), so forget the old ids.
-    if (maxId > 0 && maxId < this.deduper.highest) this.deduper.reset();
+    const restarted = maxId > 0 && maxId < this.deduper.highest;
+    if (restarted) this.deduper.reset();
     for (const ev of this.deduper.filter(parsed)) {
+      if (restarted && ev.type === 'h') ev.restarted = true; // ids went back to 1: this hello is a project restart, not a keep-alive
       if (ev.type === 'a') this.#onAck(Number(ev.args[0])); // never queue acks behind slow page actions
-      else if (ev.type === 'x' && this.started) this.resizeChain = this.resizeChain.then(() => this.#handle(ev)).catch((e) => this.log('event error', ev.type, e?.message)); // not behind a navigation
+      else if ((ev.type === 'd' || ev.type === 'm' || ev.type === 'u') && this.started) this.#enqueueMouse(ev);
+      else if ((ev.type === 'x' || ev.type === 'z') && this.started) this.resizeChain = this.resizeChain.then(() => this.#handle(ev)).catch((e) => this.log('event error', ev.type, e?.message)); // not behind a navigation
       else this.chain = this.chain.then(() => this.#handle(ev)).catch((e) => this.log('event error', ev.type, e?.message));
+    }
+  }
+
+  #enqueueMouse(ev) {
+    const q = this.mouseQueue;
+    if (ev.type === 'm' && q.length && q[q.length - 1].type === 'm') q[q.length - 1] = ev; // only the newest position matters
+    else q.push(ev);
+    void this.#drainMouse();
+  }
+
+  async #drainMouse() {
+    if (this.mouseBusy) return;
+    this.mouseBusy = true;
+    try {
+      while (this.mouseQueue.length && !this.closed) {
+        const ev = this.mouseQueue.shift();
+        try {
+          await this.#handle(ev);
+        } catch (e) {
+          this.log('event error', ev.type, e?.message);
+        }
+      }
+    } finally {
+      this.mouseBusy = false;
     }
   }
 
@@ -145,8 +179,21 @@ export class LiveSession {
     const a = ev.args;
     switch (ev.type) {
       case 'h':
-        return this.#hello(Number(a[0]), Number(a[1]), Number(a[2]), a[3] === undefined ? 1 : Number(a[3]));
+        return this.#hello(Number(a[0]), Number(a[1]), Number(a[2]), a[3] === undefined ? 1 : Number(a[3]), ev.restarted === true, Number(a[4] ?? 0));
+      case 'd':
+        return this.session?.mouseDown(a[0], a[1]);
+      case 'm':
+        return this.session?.mouseMove(a[0], a[1]);
+      case 'u':
+        return this.session?.mouseUp(a[0], a[1]);
+      case 'z': {
+        // Chrome-style page zoom: the layout becomes base / Z while the scene (what we send) keeps its size.
+        const pct = Number(a[0]);
+        if (!(pct > 0) || pct === this.zoom) return;
+        return this.#resize(this.W, this.H, true, { zoom: pct });
+      }
       case 'x': {
+        // `x,W,H`: the SCENE size (what the project draws). Full = the base from `h`, Small = base / 2: same layout, fewer pixels.
         const W = Number(a[0]);
         const H = Number(a[1]);
         // The project also sends `x` when it notices a seq jump (or a wrong-size picture). If the size is unchanged and a full
@@ -190,12 +237,20 @@ export class LiveSession {
     }
   }
 
-  async #hello(ver, W, H, K) {
+  /**
+   * `h` is IDEMPOTENT: the project repeats it every ~3 s until it has a frame, and every ~10 s as a keep-alive once frames stopped
+   * flowing (reconnect after sleep, server restart). Only three things make it do work:
+   *  - a FRESH session (nothing started yet, or the browser session is gone): start it and send a full frame, numbering from 1
+   *    (the project sees seq go back and resyncs);
+   *  - a project RESTART (`restarted`: the event ids went back to 1, see #onEvents): reset the numbering and send a full frame;
+   *  - a different size than we have (re-configure).
+   * Anything else (same size, session running, frames flowing or not) is a keep-alive and is ignored: no repaint of a static page.
+   */
+  async #hello(ver, W, H, K, restarted = false, zoomArg = 0) {
     if (ver !== 1) return this.#status(`unsupported protocol version ${ver}`);
-    // The project re-sends `h` every ~3 s until it got a frame: ignore repeats while our first frame is outstanding.
-    if (this.started && W === this.W && H === this.H && (this.seq === 0 || this.inFlight)) return;
-    const restart = this.started && this.seq > 0 && !this.inFlight;
-    if (restart) {
+    const sameSize = this.started && ((W === this.W && H === this.H) || (this.base && W === this.base.W && H === this.base.H));
+    if (this.started && sameSize && !restarted) return;
+    if (restarted && this.started) {
       // Project restarted (green flag again): it counts frames from 0 and has an empty pen layer.
       this.seq = 0;
       this.acked = 0;
@@ -204,33 +259,90 @@ export class LiveSession {
       this.#clearSettle();
       clearTimeout(this.ackTimer);
       this.ackTimer = null;
-      // The project took `last` from the cloud `seq` when it started, which still holds the old run's number. Say "0" first so a
-      // frame numbered 1 can never look like "no news" (old seq was 1). A ring project understands "seq went back" (it starts
-      // counting again); an old single-slot project would redraw its stale f0, so it is not told.
-      if (K > 1) this.conn.send([['☁ seq', '0']]);
+      this.#seqRestart(K);
+    } else if (!this.started && this.resetSeq) {
+      this.resetSeq = false;
+      this.#seqRestart(K);
     }
     // The ring size is the project's: it says how many slot variables (f0..) it has. Only change it when nothing is in flight.
-    if (!this.started || restart || !this.inFlight) this.K = Math.max(1, Math.min(MAX_RING, Number.isFinite(K) ? K : 1));
-    await this.#resize(W, H, true);
+    if (!this.started || restarted || !this.inFlight) this.K = Math.max(1, Math.min(MAX_RING, Number.isFinite(K) ? K : 1));
+    // `h` defines the base (Full) size and carries the project's zoom (a restart sends 100, a keep-alive re-announces it),
+    // so a reconnect restores the user's zoom atomically instead of the server guessing.
+    await this.#resize(W, H, true, { base: { W, H }, zoom: zoomArg > 0 ? zoomArg : undefined });
   }
 
-  async #resize(W, H, full) {
+  /** The project took `last` from the cloud `seq` when it started, which still holds the old run's number. Say "0" first so a frame
+   *  numbered 1 can never look like "no news" (old seq was 1). A ring project understands "seq went back" (it starts counting again); an old
+   *  single-slot project would redraw its stale f0, so it is not told. */
+  #seqRestart(K) {
+    if (K > 1) this.conn.send([['☁ seq', '0']]);
+  }
+
+  /** The browser session died (page crash, browser gone, memory limit) but the connection is alive: forget everything that belonged
+   *  to it. The project's next keep-alive `h` creates a fresh session and a full frame. */
+  #sessionGone(reason) {
+    this.log('browser session gone:', reason);
+    this.session = null;
+    this.started = false;
+    this.viewGen++; // an in-flight capture of the dead page is discarded
+    this.seq = 0;
+    this.acked = 0;
+    this.fullEndSeq = 0;
+    this.sent = null;
+    this.forceFull = true;
+    this.resetSeq = true; // the project holds the old numbering: tell it before frame 1
+    this.#dropQueue();
+    this.#clearSettle();
+    clearTimeout(this.ackTimer);
+    this.ackTimer = null;
+    this.mouseQueue.length = 0;
+    this.#status('browser session ended; reconnecting...');
+  }
+
+  /** Ask the session for a view. A session without setView (old fakes) only knows window sizes. */
+  async #setView(W, H, base, zoom) {
+    this.viewGen++;
+    try {
+      if (typeof this.session.setView === 'function') await this.session.setView({ W, H, base, zoom: zoom / 100 });
+      else await this.session.resize(W, H);
+    } finally {
+      this.viewGen++;
+    }
+    this.viewKey = `${W}x${H}|${base.W}x${base.H}|${zoom}`;
+  }
+
+  async #resize(W, H, full, { base, zoom } = {}) {
     if (!(W > 0 && H > 0)) return;
+    if (base) this.base = base;
+    if (zoom !== undefined) this.zoom = zoom;
     if (!this.session) {
+      this.base ??= { W, H };
       this.session = this.makeSession(this.sessionOptions);
       this.session.on('dirty', () => {
         this.needCapture = true;
         this.#pump();
       });
       this.session.on('status', (s) => this.#status(s));
-      this.session.on('close', () => this.close());
+      // Policy closes (idle, lifetime) end the whole connection; a crash only ends the browser session.
+      const session = this.session;
+      session.on('close', (reason) => {
+        if (this.session !== session) return;
+        if (this.closed || /^(idle timeout|max lifetime reached|connection closed)$/.test(String(reason ?? ''))) this.close();
+        else if (reason === undefined || reason === 'closed') this.close();
+        else this.#sessionGone(reason);
+      });
+      this.viewGen++;
       await this.session.start({ W, H });
+      this.viewGen++;
       this.W = this.session.W || W;
       this.H = this.session.H || H;
+      this.viewKey = `${W}x${H}|${this.base.W}x${this.base.H}|${this.zoom}`;
       this.started = true;
+      // A fresh session starts at zoom 1: if the hello carried a different zoom, apply it now.
+      if (this.zoom !== 100) await this.#setView(W, H, this.base, this.zoom);
       if (this.startUrl) this.session.navigate(this.startUrl).catch(noop);
-    } else if (W !== this.W || H !== this.H) {
-      await this.session.resize(W, H);
+    } else if (`${W}x${H}|${this.base.W}x${this.base.H}|${this.zoom}` !== this.viewKey || W !== this.W || H !== this.H) {
+      await this.#setView(W, H, this.base, this.zoom);
       this.W = this.session.W || W;
       this.H = this.session.H || H;
     }
@@ -368,6 +480,7 @@ export class LiveSession {
   async #capture() {
     this.capturing = true;
     this.needCapture = false;
+    const gen = this.viewGen;
     try {
       let timer;
       const shot = await Promise.race([
@@ -376,6 +489,13 @@ export class LiveSession {
       ]).finally(() => clearTimeout(timer));
       this.captureFailures = 0;
       this.stats.captures++;
+      if (gen !== this.viewGen) {
+        // The view (resolution / zoom) changed while this screenshot was being taken: it may show the page before the change at the
+        // very same size (a zoom change keeps the scene size, so the size check below cannot catch it). Never use it.
+        this.log('screenshot discarded: the view changed while it was taken');
+        this.needCapture = true;
+        return;
+      }
       if (shot.W !== this.W || shot.H !== this.H) {
         // The page is not (yet) the size the project asked for: right after a resize the compositor can hand back a frame of the
         // OLD size. The project's request is the truth, never the screenshot. Adopting the screenshot's size used to send a
@@ -383,7 +503,7 @@ export class LiveSession {
         // triggered another capture, because resizing a window changes no DOM. So: discard it and look again shortly.
         this.sizeMismatches++;
         this.log(`screenshot is ${shot.W}x${shot.H}, expected ${this.W}x${this.H}: retry ${this.sizeMismatches}`);
-        if (this.sizeMismatches === 4 || this.sizeMismatches === 20) await this.session.resize(this.W, this.H); // nudge it
+        if (this.sizeMismatches === 4 || this.sizeMismatches === 20) await this.#setView(this.W, this.H, this.base ?? { W: this.W, H: this.H }, this.zoom); // nudge it
         this.#captureSoon(this.sizeMismatches <= 60 ? 80 : 1000); // never give up: nothing else would ask again
         return;
       }

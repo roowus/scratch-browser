@@ -1,0 +1,44 @@
+# TLS + the shared-secret gate, in front of the Scratch Browser server.
+#
+# Everything below {$DOMAIN} requires HTTP basic auth: the player page, /bench, and the
+# WebSocket upgrade. Browsers cache basic-auth credentials for an origin and send the
+# Authorization header on the same-origin wss:// upgrade the player page makes, so ONE
+# login prompt covers the page and the whole session.
+#
+# Create a password hash:
+#   docker run --rm caddy:2-alpine caddy hash-password --plaintext 'pick-a-long-password'
+# then paste it below (one user per line).
+
+{$DOMAIN} {
+	encode zstd gzip
+
+	basic_auth {
+		lewis $2a$14$CHANGE.ME.BEFORE.DEPLOYING.$2a$14$REPLACE_WITH_CADDY_HASH
+	}
+
+	# --- Alternative gate: token in the URL, no browser prompt -------------------------------
+	# For a project loaded on turbowarp.org with a remote cloud host (cross-origin wss, so the
+	# browser has no basic-auth credentials to attach), the cloud host URL can carry the token:
+	#   node tools/package/package.mjs --cloud "wss://{$DOMAIN}/?k=SECRET" ...
+	# Then DELETE the basic_auth block above and uncomment:
+	#
+	# @ws_no_token {
+	# 	header Connection *Upgrade*
+	# 	header Upgrade websocket
+	# 	not query k=SECRET
+	# }
+	# respond @ws_no_token 401
+	#
+	# The player page itself (GET /) can stay behind basic_auth or also require the same query.
+
+	reverse_proxy app:9080
+
+	log {
+		output file /data/access.log {
+			roll_size 10MiB
+			roll_keep 3
+		}
+		# Enough to see who connected and how much moved, not page content.
+		format console
+	}
+}

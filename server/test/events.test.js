@@ -155,3 +155,12 @@ test('mouse button events (d,x,y / u,x,y) parse like clicks and arrive in order 
   assert.deepEqual(evs.map((e) => [e.type, ...e.args]), [['d', 100, 200], ['m', 110, 205], ['m', 150, 230], ['u', 150, 230]]);
   assert.equal(parseUpstream('11,d,5').events.length, 0, 'missing coordinate drops the event');
 });
+
+test('zoom event (z,percent) parses, rounds and clamps to 25..500', () => {
+  assert.deepEqual(parseEvent('3,z,150'), ev(3, 'z', 150));
+  assert.deepEqual(parseEvent('3,z,66.7').args, [67]);
+  assert.deepEqual(parseEvent('3,z,10').args, [25]);
+  assert.deepEqual(parseEvent('3,z,9000').args, [500]);
+  assert.equal(parseEvent('3,z'), null, 'missing percent drops the event');
+  assert.equal(parseEvent('3,z,abc'), null);
+});

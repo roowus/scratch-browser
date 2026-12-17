@@ -1,0 +1,50 @@
+# Scratch Browser server in a container: node + headless Chromium, nothing else.
+#
+# Build from the REPO ROOT (the player pages must already be built on the host, see deploy/README.md):
+#   docker build -f deploy/Dockerfile -t scratch-browser .
+#
+# The container runs as a non-root user, launches Chromium with its own namespace sandbox
+# (the server's LAUNCH_ARGS do NOT include --no-sandbox, which is what we want), and talks
+# to the outside world only on port 9080 inside the compose network — Caddy fronts it.
+
+# ---- deps: resolve npm packages (patchright, playwright, sharp, ws) --------------------------
+FROM node:22-slim AS deps
+WORKDIR /app/server
+COPY server/package.json server/package-lock.json ./
+RUN npm ci --omit=dev
+
+# ---- runtime --------------------------------------------------------------------------------
+FROM node:22-slim
+
+# System libraries headless Chromium needs on Debian, plus fonts so pages render recognisably.
+# (Playwright's install-deps would also work, but this keeps the image to exactly what is used.)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      fonts-liberation fonts-noto-color-emoji \
+      libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 \
+      libcairo2 libcups2 libdrm2 libgbm1 libnspr4 libnss3 \
+      libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 \
+      libxext6 libxfixes3 libxkbcommon0 libxrandr2 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY --from=deps /app/server/node_modules server/node_modules
+COPY server/src server/src
+COPY player/browser.html player/browser.html
+COPY player/bench.html player/bench.html
+
+RUN useradd --create-home --uid 1000 app \
+    && chown -R app:app /app
+USER app
+
+# Patchright (the patched Playwright driver session.js uses) downloads its own Chromium build.
+# Install it as the `app` user so the cache lives in /home/app/.cache and the browser runs unprivileged.
+RUN cd server && npx patchright install chromium
+
+ENV NODE_ENV=production \
+    HOST=0.0.0.0 \
+    PORT=9080
+EXPOSE 9080
+
+# Entry: server/src/index.js (see index.js for every env var; compose sets the important ones).
+CMD ["node", "server/src/index.js"]

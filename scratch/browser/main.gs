@@ -10,7 +10,9 @@ costumes "blank.svg";
 #                           scene (0,0) is UI (0,BAR); H = (STAGE_H - BAR) / k. The server must render a viewport
 #                           of exactly the W,H we announce in the `h` / `x` events; H does NOT include the bar.
 # scene px -> stage units: k = STAGE_W / W  (k = 1 in full mode, 2 in small-screen mode with SMALL_W = 480).
-# Threads: (A) render loop = the ONLY thing that touches the pen; (B) "click" handler; (C) ask loop; (D) key hats.
+# Threads: (A) render loop = the ONLY thing that touches the pen (also polls the mouse and animates the loading bar);
+#          (B) "click" handler (chrome bar buttons, plus a fallback for page clicks the poll missed); (C) ask loop; (D) key hats.
+# Bar layout, hit areas, mouse polling and the loading indicator are described in docs/project-ui.md.
 # =====================================================================================================
 
 # ---------------------------------------- TUNABLES (edit here) ----------------------------------------
@@ -30,20 +32,48 @@ proc tunables {
     PAGE_STEP = 0.85;       # fraction of the scene height for page up / page down
     ACK_COALESCE = 1;       # 1: a new ack replaces a trailing ack in the event list
     HELLO_RETRY = 3;        # s, resend `h` until the first frame arrives
+    KEEPALIVE_SECS = 10;    # s without a frame -> keep-alive `h` forever (reconnect after sleep / server restart)
     MISMATCH_SECS = 2;      # s of wrong-size frames before the project re-requests its size
     FALLBACK_SECS = 6;      # s without a frame -> "open in TurboWarp" screen
     tw_link = "turbowarp.org/<this project's id>";   # the owner edits this to the real link
+    MOVE_MIN = 2;           # scene px: a mouse move is sent (`m`) when x or y differs by this much from the last position sent
+    MOVE_PERIOD = 0.06;     # s: at most one `m` per this long
+    HAT_GRACE = 0.25;       # s: a hat click this much newer than the last press the poll saw was missed by the poll, see mouse_poll
+    LOAD_PERIOD = 0.1;      # s: loading bar / spinner redraw interval (~10 fps)
+    LOAD_Y = 42;            # loading bar: UI px, 4 px high (rows 42..45), 2 px of margin above the page area (see draw_loading)
+    LOAD_H = 4;
+    LOAD_SEG = 240;         # width of the indeterminate segment
+    LOAD_STEP = 48;         # px the indeterminate segment moves per redraw
     C_BAR = 0xD0D4DA;
     C_BTN = 0xF4F5F7;
     C_FIELD = 0xFFFFFF;
+    C_ACTIVE = 0x2B2F36;    # active segment of the Small/Full switch (and its outline)
+    C_TRACK = 0xB4BAC4;     # loading bar track
+    C_PROG = 0x1F6FEB;      # loading bar progress / moving segment
     C_FALLBACK = 0xFFFFFF;
 }
 # ------------------------------------------------------------------------------------------------------
 
-# Buttons in the bar (UI px). 1 back, 2 forward, 3 reload, 4 URL/status field, 5 type text, 6 scroll up, 7 scroll down, 8 size toggle
-list btn_x = [6, 50, 94, 140, 666, 734, 778, 822];
-list btn_w = [40, 40, 40, 520, 64, 40, 40, 80];
-list btn_label = ["<", ">", "R", "", "Type", "^", "v", ""];
+# Buttons in the bar (UI px): ONE source of truth for drawing (draw_button) and hit testing (bar_click). Index = button id.
+# The URL field is 4; 11 and 12 are the two segments of the Small | Full switch (drawn together by draw_switch).
+# Hit area of a button: its x range [btn_x, btn_x + btn_w) and the WHOLE bar height (y < BAR); gaps between buttons hit nothing.
+%define B_BACK 1
+%define B_FWD 2
+%define B_RELOAD 3
+%define B_FIELD 4
+%define B_TYPE 5
+%define B_UP 6
+%define B_DOWN 7
+%define B_ZOUT 8
+%define B_ZPCT 9
+%define B_ZIN 10
+%define B_SMALL 11
+%define B_FULL 12
+list btn_x = [6, 42, 78, 116, 562, 626, 662, 704, 739, 798, 842, 898];
+list btn_w = [32, 32, 32, 438, 56, 32, 32, 32, 56, 32, 56, 56];
+list btn_label = ["<", ">", "R", "", "Type", "^", "v", "-", "", "+", "Small", "Full"];
+list zoom_lv = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];   # Chrome's zoom levels
+var ZOOM_100 = 8;           # index of 100 in zoom_lv
 var BTN_Y = 8;
 var BTN_H = 32;
 
@@ -65,6 +95,7 @@ var RING_K = 3;             # ring slots: cloud variables f0..f{RING_K-1} (stage
 var fdata = "";             # the slot (payload) being drawn, see load_slot
 var target = 0;             # seq seen at the top of the loop
 var got_frame = 0;
+var last_frame_t = 0;       # timer() when the last frame was drawn (keep-alive)
 var tw_ok = 0;
 var fallback = 0;
 var chrome_dirty = 1;
@@ -73,6 +104,28 @@ var shown_st = 0;
 var hello_t = 0;
 var ask_req = 0;
 var jump = 0;
+var zoom_i = 8;             # index into zoom_lv; the project starts at 100 (the server resets zoom on `h`)
+var zoom_pct = 100;
+var zoom_dirty = 0;         # set by the click thread, the render loop repaints the readout
+var sw_dirty = 0;           # same for the Small | Full switch
+# mouse polling (mouse_poll)
+var m_down = 0;             # mouse_down() at the previous poll
+var m_page = 0;             # 1 while the current press started on the page: its d/m/u are sent, wherever the pointer goes
+var m_sx = 0;               # last scene position sent (d, m or u)
+var m_sy = 0;
+var m_t = 0;                # timer() of the last `m`
+var press_t = 0;            # timer() when the poll last saw a press edge
+var hat_pending = 0;        # the click hat saw a page click the poll may have missed
+var hat_t = 0;
+var hat_ux = 0;
+var hat_uy = 0;
+var pos_x = 0;              # result of scene_pos
+var pos_y = 0;
+# loading indicator
+var ld_on = 0;              # 1 while st starts with "loading "
+var ld_pct = 0;             # percentage from "loading 40% ...", -1 = unknown (indeterminate)
+var ld_t = 0;               # timer() of the last redraw (0 = redraw now)
+var ld_tick = 0;            # animation phase
 
 # ----------------------------------------------- events ------------------------------------------------
 proc push_event item, is_ack {
@@ -105,7 +158,9 @@ proc send_event item {
 }
 
 proc send_hello {
-    send_event "h,1," & scene_w & "," & scene_h & "," & RING_K;
+    # The zoom rides ON the hello (atomic: no ordering race between h and z, and a reconnect restores the user's zoom in one
+    # step). A restart resets zoom to 100 (onflag), a keep-alive re-announces the current one, so the server never has to guess.
+    send_event "h,1," & scene_w & "," & scene_h & "," & RING_K & "," & zoom_pct;
     hello_t = timer();
 }
 
@@ -131,7 +186,8 @@ proc fill x, y, w, h, color {
 }
 
 # Stamp text with 8x16 glyph costumes (scaled by sz, 1 or 2). x,y = top-left of the first cell, UI px.
-proc text x, y, str, sz, maxc {
+# lit = 1: light text (the glyphs are black; brightness +100 turns the stamp white), for the active segment of the switch.
+proc text x, y, str, sz, maxc, lit {
     local s = $str;
     local n = length s;
     if n > $maxc {
@@ -143,6 +199,9 @@ proc text x, y, str, sz, maxc {
     local ch = "";
     local i = 1;
     set_size 100 * $sz;
+    if $lit == 1 {
+        set_brightness_effect 100;
+    }
     repeat n {
         ch = s[i];
         if ch != " " {
@@ -154,10 +213,13 @@ proc text x, y, str, sz, maxc {
         cx += cw;
         i++;
     }
+    if $lit == 1 {
+        clear_graphic_effects;
+    }
 }
 
 proc text_center y, str, sz {
-    text (STAGE_W - length $str * 8 * $sz) / 2, $y, $str, $sz, 200;
+    text (STAGE_W - length $str * 8 * $sz) / 2, $y, $str, $sz, 200, 0;
 }
 
 # One button (index into btn_x). The pill fill covers whatever text was there before, so this is also the redraw path
@@ -166,27 +228,93 @@ proc text_center y, str, sz {
 proc draw_button i {
     local lab = btn_label[$i];
     local fillc = C_BTN;
-    if $i == 4 {
-        fillc = C_FIELD;
-    }
-    fill btn_x[$i], BTN_Y, btn_w[$i], BTN_H, fillc;
-    if $i == 8 {
-        if scene_w == FULL_W {
-            lab = "Small";
-        } else {
-            lab = "Full";
-        }
-    }
-    if $i == 4 {
+    if $i == B_FULL {
+        # drawn together with B_SMALL by draw_switch
+    } elif $i == B_SMALL {
+        draw_switch;
+    } elif $i == B_FIELD {
+        fill btn_x[$i], BTN_Y, btn_w[$i], BTN_H, C_FIELD;
         if st == 0 {
             lab = "connecting...";
         } else {
             lab = st;
         }
-        text btn_x[$i] + 14, BTN_Y + 8, lab, 1, floor((btn_w[$i] - 28) / 8);
+        if ld_on == 1 {
+            # moving "loading" cue: three dots that run along, in front of the status text (see draw_loading)
+            local ph = ld_tick % 4;
+            if ph == 0 {
+                lab = ".   " & lab;
+            } elif ph == 1 {
+                lab = "..  " & lab;
+            } elif ph == 2 {
+                lab = "... " & lab;
+            } else {
+                lab = " .. " & lab;
+            }
+        }
+        text btn_x[$i] + 12, BTN_Y + 8, lab, 1, floor((btn_w[$i] - 24) / 8), 0;
     } else {
-        text btn_x[$i] + (btn_w[$i] - length lab * 8) / 2, BTN_Y + 8, lab, 1, 20;
+        fill btn_x[$i], BTN_Y, btn_w[$i], BTN_H, fillc;
+        if $i == B_ZPCT {
+            lab = zoom_pct & "%";
+        }
+        text btn_x[$i] + (btn_w[$i] - length lab * 8) / 2, BTN_Y + 8, lab, 1, 20, 0;
     }
+}
+
+# The two-segment switch [ Small | Full ]: one dark pill (outline), a light pill inside it, and the ACTIVE segment filled dark
+# with light text; the inactive one stays light with dark text. Active = Full when the requested scene is the base width.
+proc draw_switch {
+    local x0 = btn_x[B_SMALL];
+    local x1 = btn_x[B_FULL] + btn_w[B_FULL];
+    fill x0, BTN_Y, x1 - x0, BTN_H, C_ACTIVE;
+    fill x0 + 2, BTN_Y + 2, x1 - x0 - 4, BTN_H - 4, C_BTN;
+    local full = 0;
+    if scene_w == FULL_W {
+        full = 1;
+    }
+    if full == 1 {
+        fill btn_x[B_FULL], BTN_Y + 2, btn_w[B_FULL] - 2, BTN_H - 4, C_ACTIVE;
+    } else {
+        fill btn_x[B_SMALL] + 2, BTN_Y + 2, btn_w[B_SMALL] - 2, BTN_H - 4, C_ACTIVE;
+    }
+    text btn_x[B_SMALL] + (btn_w[B_SMALL] - 40) / 2, BTN_Y + 8, "Small", 1, 20, 1 - full;
+    text btn_x[B_FULL] + (btn_w[B_FULL] - 32) / 2 - 1, BTN_Y + 8, "Full", 1, 20, full;
+}
+
+# Loading indicator (docs/protocol.md "Status"): while st starts with "loading " a 4 px progress bar sits at the bottom of the
+# chrome bar (rows LOAD_Y .. LOAD_Y + LOAD_H - 1 = 42..45; strokes feather ~12% into the next row, and the page starts at row 48, so the
+# margin keeps every stroke away from it) and the URL field shows running dots. "loading 40% url" fills the bar to 40%, otherwise a LOAD_SEG wide segment runs left to
+# right and wraps. Redrawn from the render loop every LOAD_PERIOD (about 10 fps): track + segment (2 strokes) + the field (one pill
+# and ~50 glyph stamps). Cleared by clear_loading as soon as the status no longer starts with "loading ".
+proc draw_loading {
+    ld_tick++;
+    fill -10, LOAD_Y, STAGE_W + 20, LOAD_H, C_TRACK;      # starts and ends off stage so the screen edges are square
+    if ld_pct >= 0 {
+        local pw = STAGE_W * ld_pct / 100 + 10;
+        if pw < LOAD_H + 10 {
+            pw = LOAD_H + 10;
+        }
+        fill -10, LOAD_Y, pw, LOAD_H, C_PROG;
+    } else {
+        local sx = (ld_tick * LOAD_STEP) % (STAGE_W + LOAD_SEG) - LOAD_SEG;
+        local ex = sx + LOAD_SEG;
+        if sx < 0 {
+            sx = 0;
+        }
+        if ex > STAGE_W {
+            ex = STAGE_W;
+        }
+        if ex - sx >= LOAD_H {
+            fill sx, LOAD_Y, ex - sx, LOAD_H, C_PROG;
+        }
+    }
+    draw_button B_FIELD;
+}
+
+proc clear_loading {
+    fill -10, LOAD_Y - 1, STAGE_W + 20, LOAD_H + 2, C_BAR;       # one row more than the bar on each side (strokes feather ~12% into the next row), still ending 1 px above the page: a stroke ending exactly at y = BAR bleeds into page row 0
+    draw_button B_FIELD;
 }
 
 proc draw_chrome {
@@ -198,6 +326,7 @@ proc draw_chrome {
         draw_button i;
         i++;
     }
+    ld_t = 0;               # a loading bar in progress is drawn again right away
 }
 
 # Two different problems used to share one screen, which made "it tells me to go to TurboWarp" impossible to diagnose.
@@ -320,6 +449,21 @@ onflag {
     field_dirty = 0;
     delete evq;
     last_is_ack = 0;
+    zoom_i = ZOOM_100;      # a restart resets the zoom: the `h` below makes the server go back to 100 as well
+    zoom_pct = 100;
+    zoom_dirty = 0;
+    sw_dirty = 0;
+    m_down = 0;
+    m_page = 0;
+    m_sx = -1000;
+    m_sy = -1000;
+    m_t = 0;
+    press_t = -10;
+    hat_pending = 0;
+    ld_on = 0;
+    ld_pct = -1;
+    ld_t = 0;
+    ld_tick = 0;
     set_scene FULL_W;
     cur_w = scene_w;
     cur_h = scene_h;
@@ -350,6 +494,7 @@ onflag {
                     last++;
                     load_slot last;
                     got_frame = 1;
+            last_frame_t = timer();
                     draw_frame;
                     push_event "a," & last, 1;
                 }
@@ -370,9 +515,20 @@ onflag {
                 mismatch_t = timer() + 0.001;
             }
         }
+        if got_frame == 1 and timer() - last_frame_t > KEEPALIVE_SECS {
+            # Frames WERE flowing and stopped: the socket died in the background (mobile sleep, server restart, network blip)
+            # and TurboWarp silently reconnected to a fresh session. Re-hello forever until frames flow again (docs/protocol.md
+            # makes `h` idempotent: a healthy server ignores a repeat, a fresh session answers with a full frame). send_hello
+            # re-announces the zoom when it is not 100 (a fresh session would otherwise lose it).
+            send_hello;
+            last_frame_t = timer();
+        }
         if got_frame == 0 {
             if timer() - hello_t > HELLO_RETRY {
                 send_hello;
+                if zoom_pct != 100 {
+                    send_event "z," & zoom_pct;     # `h` resets the zoom on the server
+                }
             }
             if tw_ok == 0 or timer() > FALLBACK_SECS {
                 if fallback == 0 {
@@ -383,86 +539,240 @@ onflag {
         if st != shown_st {
             shown_st = st;
             field_dirty = 1;
+            parse_loading;
         }
+        mouse_poll;
         if fallback == 0 {
             if chrome_dirty == 1 {
                 draw_chrome;
-            } elif field_dirty == 1 {
-                field_dirty = 0;
-                draw_button 4;
+            } else {
+                if ld_on == 1 {
+                    if timer() - ld_t >= LOAD_PERIOD {
+                        ld_t = timer();
+                        field_dirty = 0;
+                        draw_loading;
+                    }
+                }
+                if field_dirty == 1 {
+                    field_dirty = 0;
+                    draw_button B_FIELD;
+                }
+                if zoom_dirty == 1 {
+                    zoom_dirty = 0;
+                    draw_button B_ZPCT;
+                }
+                if sw_dirty == 1 {
+                    sw_dirty = 0;
+                    draw_button B_SMALL;
+                }
             }
         }
     }
 }
 
-# ------------------------------------------ thread B: mouse ---------------------------------------------
-proc bar_click ux, uy {
+# Does the status start with "loading "? (docs/protocol.md "Status"; `loading 40% https://...` carries a percentage.)
+# Runs only when st changed. Turning it off erases the bar at once; turning it on is drawn by the next loop pass.
+proc parse_loading {
+    local was = ld_on;
+    ld_on = 0;
+    ld_pct = -1;
+    local head = st[1] & st[2] & st[3] & st[4] & st[5] & st[6] & st[7] & st[8];
+    if head == "loading " {
+        ld_on = 1;
+        local j = 9;
+        local v = 0;
+        until not (st[j] >= 0 and st[j] <= 9) or j > 12 {
+            v = v * 10 + st[j];
+            j++;
+        }
+        if j > 9 and st[j] == "%" {
+            ld_pct = v;
+            if ld_pct > 100 {
+                ld_pct = 100;
+            }
+        }
+        ld_t = 0;
+    }
+    if was == 1 and ld_on == 0 {
+        if fallback == 0 {
+            clear_loading;
+        }
+    }
+}
+
+# ------------------------------------------ mouse: polled in the render loop ----------------------------
+# Page input (docs/protocol.md "Mouse input (v1.2)"). A hat like "when stage clicked" cannot see a drag, so the render loop
+# polls mouse_down() / mouse_x() / mouse_y() once per pass (the loop runs many passes per frame when idle, and at least one between
+# two frames of a stream) and finds the edges itself:
+#   press edge   on the page  -> `d,x,y`, remembers m_page = 1;  on the bar -> nothing (bar_click in the click thread handles it)
+#   release edge, m_page = 1  -> `u,x,y` (wherever the pointer is now: clamped into the scene, so a drag that left the page area
+#                                or the stage still ends with its `u`)
+#   otherwise, when the position (scene px) differs by >= MOVE_MIN in x or y from the last one sent (d/m/u) and MOVE_PERIOD has
+#   passed since the last `m`: `m,x,y`. While a page press is held (clamped, so the drag keeps going outside the page) and also
+#   with no button down while the pointer is inside the page area (hover). Only the newest position is ever sent.
+# No `m` is sent while a frame is being drawn simply because this runs on the same thread, between frames.
+# A press AND release that both happen between two polls (the loop was busy drawing a big frame) is invisible to the poll, so the
+# click hat (thread B) also notes the click (hat_pending). If the poll did not see a press edge within HAT_GRACE of the hat, the
+# whole click is sent now as `d` + `u` at the hat's position. TurboWarp quirk: the pointer at stage x = 0 exactly (the leftmost
+# column) does not start the click hat, but mouse_down() still reports it.
+# Scene px of a UI position, clamped into the frame on screen (uses what the user sees: cur_w / cur_h / cur_k).
+proc scene_pos ux, uy {
+    pos_x = floor($ux / cur_k);
+    pos_y = floor(($uy - BAR) / cur_k);
+    if pos_x < 0 {
+        pos_x = 0;
+    }
+    if pos_y < 0 {
+        pos_y = 0;
+    }
+    if pos_x >= cur_w {
+        pos_x = cur_w - 1;
+    }
+    if pos_y >= cur_h {
+        pos_y = cur_h - 1;
+    }
+}
+
+proc send_mouse type, ux, uy {
+    scene_pos $ux, $uy;
+    send_event $type & "," & pos_x & "," & pos_y;
+    m_sx = pos_x;
+    m_sy = pos_y;
+}
+
+proc mouse_poll {
+    local now = 0;
+    if mouse_down() {
+        now = 1;
+    }
+    local ux = mouse_x() + STAGE_W / 2;
+    local uy = STAGE_H / 2 - mouse_y();
+    if fallback == 1 {
+        m_page = 0;
+        hat_pending = 0;
+    } else {
+        if now == 1 and m_down == 0 {
+            press_t = timer();
+            m_page = 0;
+            if uy >= BAR {
+                m_page = 1;
+                send_mouse "d", ux, uy;
+                m_t = timer();
+            }
+        } elif now == 0 and m_down == 1 {
+            if m_page == 1 {
+                send_mouse "u", ux, uy;
+                m_page = 0;
+            }
+        } else {
+            local want = 0;
+            if m_page == 1 {
+                want = 1;
+            } elif now == 0 and uy >= BAR and ux > 0 and ux < STAGE_W and uy < STAGE_H {
+                want = 1;       # hover; the edges of the stage are where TurboWarp clamps a pointer that has left it
+            }
+            if want == 1 {
+                scene_pos ux, uy;
+                if timer() - m_t >= MOVE_PERIOD {
+                    if abs(pos_x - m_sx) >= MOVE_MIN or abs(pos_y - m_sy) >= MOVE_MIN {
+                        send_mouse "m", ux, uy;
+                        m_t = timer();
+                    }
+                }
+            }
+        }
+        if hat_pending == 1 {
+            hat_pending = 0;
+            if hat_t - press_t > HAT_GRACE {
+                send_mouse "d", hat_ux, hat_uy;
+                send_mouse "u", hat_ux, hat_uy;
+                press_t = hat_t;
+            }
+        }
+    }
+    m_down = now;
+}
+
+# ------------------------------------------ thread B: chrome bar clicks ----------------------------------
+proc zoom_to i {
+    zoom_i = $i;
+    zoom_pct = zoom_lv[zoom_i] + 0;     # + 0: goboscript stores list numbers as "100.0"
+    zoom_dirty = 1;
+    send_event "z," & zoom_pct;
+}
+
+proc bar_click ux {
     local i = 1;
     local hit = 0;
-    if $uy >= BTN_Y and $uy < BTN_Y + BTN_H {
-        repeat length btn_x {
-            if $ux >= btn_x[i] and $ux < btn_x[i] + btn_w[i] {
-                hit = i;
-            }
-            i++;
+    repeat length btn_x {
+        if $ux >= btn_x[i] and $ux < btn_x[i] + btn_w[i] {
+            hit = i;
         }
+        i++;
     }
-    if hit == 1 {
+    if hit == B_BACK {
         send_event "b";
     }
-    if hit == 2 {
+    if hit == B_FWD {
         send_event "f";
     }
-    if hit == 3 {
+    if hit == B_RELOAD {
         send_event "r";
     }
-    if hit == 4 {
+    if hit == B_FIELD {
         ask_req = 1;
     }
-    if hit == 5 {
+    if hit == B_TYPE {
         ask_req = 2;
     }
-    if hit == 6 {
+    if hit == B_UP {
         scroll 0 - SCROLL_STEP;
     }
-    if hit == 7 {
+    if hit == B_DOWN {
         scroll SCROLL_STEP;
     }
-    if hit == 8 {
+    if hit == B_ZOUT {
+        if zoom_i > 1 {
+            zoom_to zoom_i - 1;
+        }
+    }
+    if hit == B_ZIN {
+        if zoom_i < length zoom_lv {
+            zoom_to zoom_i + 1;
+        }
+    }
+    if hit == B_ZPCT {
+        if zoom_i != ZOOM_100 {
+            zoom_to ZOOM_100;
+        }
+    }
+    # Small | Full: clicking the ACTIVE segment does nothing at all; the other one switches (and sends `x`).
+    if hit == B_SMALL {
         if scene_w == FULL_W {
             set_scene SMALL_W;
-        } else {
-            set_scene FULL_W;
+            sw_dirty = 1;
+            send_event "x," & scene_w & "," & scene_h & "," & last;
         }
-        chrome_dirty = 1;
-        send_event "x," & scene_w & "," & scene_h & "," & last;
+    }
+    if hit == B_FULL {
+        if scene_w != FULL_W {
+            set_scene FULL_W;
+            sw_dirty = 1;
+            send_event "x," & scene_w & "," & scene_h & "," & last;
+        }
     }
 }
 
-proc page_click ux, uy {
-    local sx = floor($ux / cur_k);
-    local sy = floor(($uy - BAR) / cur_k);
-    if sx < 0 {
-        sx = 0;
-    }
-    if sy < 0 {
-        sy = 0;
-    }
-    if sx >= cur_w {
-        sx = cur_w - 1;
-    }
-    if sy >= cur_h {
-        sy = cur_h - 1;
-    }
-    send_event "c," & sx & "," & sy;
-}
-
+# Page clicks are normally sent by mouse_poll (d + u); this hat only notes them for the case the poll missed them.
 on "click" {
     if fallback == 0 {
         if STAGE_H / 2 - mouse_y() < BAR {
-            bar_click mouse_x() + STAGE_W / 2, STAGE_H / 2 - mouse_y();
+            bar_click mouse_x() + STAGE_W / 2;
         } else {
-            page_click mouse_x() + STAGE_W / 2, STAGE_H / 2 - mouse_y();
+            hat_ux = mouse_x() + STAGE_W / 2;
+            hat_uy = STAGE_H / 2 - mouse_y();
+            hat_t = timer();
+            hat_pending = 1;
         }
     }
 }

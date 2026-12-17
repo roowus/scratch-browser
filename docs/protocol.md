@@ -131,7 +131,7 @@ event := id "," type ( "," arg )*
 
 | type | args | meaning |
 |---|---|---|
-| `h` | `ver`,`W`,`H`,`K` | hello / (re)configure. First event after start. The project re-sends `h` every ~3 s until it has received a frame, and event ids restart at 1 when the green flag is clicked again, so the server must treat `h` as IDEMPOTENT: a repeated identical `h` while a frame is outstanding is ignored, and a new `h` after frames were already acked resets the event de-duplicator (`EventDeduper.reset()`), (re)sizes the viewport `W x H` and sends a full frame (`flags` bit0), numbering again from 1 (after `seq = 0` for a ring project). `ver` = 1. `K` = ring slots the project has (1..7; optional, missing = 1), see "Ring buffer" |
+| `h` | `ver`,`W`,`H`,`K`,`zoom` | hello / (re)configure. First event after start. The project re-sends `h` every ~3 s until it has received a frame, and event ids restart at 1 when the green flag is clicked again, so the server must treat `h` as IDEMPOTENT: a repeated identical `h` while a frame is outstanding is ignored, and a new `h` after frames were already acked resets the event de-duplicator (`EventDeduper.reset()`), (re)sizes the viewport `W x H` and sends a full frame (`flags` bit0), numbering again from 1 (after `seq = 0` for a ring project). `ver` = 1. `K` = ring slots the project has (1..7; optional, missing = 1), see "Ring buffer" |
 | `a` | `seq` | cumulative ack: every frame up to `seq` is drawn. The server keeps at most K-1 frames unacked (see "Ring buffer") |
 | `n` | `url` | navigate to `url` (server normalises: adds `https://` if no scheme, or does a search for non-URL text) |
 | `c` | `x`,`y` | click at scene pixel (x,y). LEGACY: the project now sends `d` + `u` instead; the server still accepts `c` (= `d` then `u` at once) |
@@ -173,7 +173,7 @@ docs/view-model.md):
   (the "base", 960x672 at k=1). Small = W,H = base / 2 (480x336) and the project draws it 2x. The page LAYOUT stays the base layout:
   Small is the same page at lower resolution, NOT a zoom (it used to resize the browser window to 480x336, giving a mobile layout).
 - ZOOM: `z,<percent>`. The layout viewport becomes base / Z CSS px (text reflows, responsive breakpoints change, like Chrome's
-  Ctrl+/Ctrl-) while the screenshot stays exactly the scene size. `h` resets zoom to 100.
+  Ctrl+/Ctrl-) while the screenshot stays exactly the scene size. Zoom is NOT reset by `h`: it persists across reconnects (the server remembers it per project); the project re-announces it after `h` when it is not 100, and a project restart goes back to 100.
 - Order and races: the server applies a view change atomically (see docs/view-model.md: generation counter, never trust a screenshot of
   the wrong size, a same-size zoom change must not be mistaken for a stale capture). Any change of resolution or zoom produces a full frame
   (flags bit0). Scroll deltas `s,x,y,dy` stay in scene px and are converted with scrollSceneToCss.

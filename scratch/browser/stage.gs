@@ -11,7 +11,8 @@ cloud seq;
 cloud ev;
 cloud st;
 
-# "when stage clicked" is event driven, so very short clicks are never missed (polling mouse_down() can miss them).
+# "when stage clicked" is event driven, so very short clicks are never missed (polling mouse_down() can miss them). It handles the
+# chrome bar buttons and is the fallback for page clicks the render loop's mouse poll missed; drags are polled (docs/project-ui.md).
 # The main sprite does the work (stage cannot use the pen or costumes).
 onclick {
     broadcast "click";

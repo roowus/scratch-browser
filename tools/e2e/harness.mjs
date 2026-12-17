@@ -87,7 +87,7 @@ export function makeScene(W, H) {
 }
 
 // ---------------------------------------------------------------------------------------------- upstream decoding
-const ARGC = { h: 4, a: 1, n: 1, c: 2, s: 3, k: 1, t: 1, b: 0, f: 0, r: 0, x: 3 }; // h: ver,W,H,K   x: W,H,last (an old project sends fewer)
+const ARGC = { h: 5, a: 1, n: 1, c: 2, d: 2, m: 2, u: 2, z: 1, s: 3, k: 1, t: 1, b: 0, f: 0, r: 0, x: 3 }; // h: ver,W,H,K,zoom   x: W,H,last (an old project sends fewer)
 /** Parse an `in` value (docs/protocol.md "Upstream events"): "id,type,arg...¦id,type..." */
 export function parseIn(value) {
   const out = [];
@@ -126,6 +126,8 @@ export class FakeServer {
     this.events = []; // deduplicated, in order
     this.rawWrites = []; // every raw value written to `in`
     this.highest = 0;
+    this.evHigh = 0; // highest event id seen (restart detection: the project counts from 1 again on green flag)
+    this.gotHello = false;
     this.seq = 0;
     this.acked = 0;
     this.K = 1; // ring slots, from the project's hello
@@ -135,6 +137,8 @@ export class FakeServer {
     this.viewport = null;
     this.sent = null; // raster the client currently shows
     this.sentFrames = [];
+    this.zoom = 100; // page zoom as the server would have it: `z` sets it, `h` resets it
+    this.mouse = { down: false, x: -1, y: -1 }; // button state implied by the last d/u (what a real server tracks)
   }
   async start() {
     this.cloud = await startCloudServer({ port: 0, onConnection: (c) => this.#onConnection(c) });
@@ -159,7 +163,20 @@ export class FakeServer {
     });
   }
   #handle(ev) {
+    this.evHigh = Math.max(this.evHigh, ev.id); // every event: restart detection compares against the highest seen
     if (ev.type === 'a') this.acked = Math.max(this.acked, Number(ev.args[0]));
+    if (ev.type === 'z') this.zoom = Number(ev.args[0]);
+    if (ev.type === 'd' || ev.type === 'm' || ev.type === 'u') {
+      this.mouse = { down: ev.type === 'd' ? true : ev.type === 'u' ? false : this.mouse.down, x: Number(ev.args[0]), y: Number(ev.args[1]) };
+    }
+    if (ev.type === 'h') {
+      // docs/protocol.md: a repeat hello on a healthy session is a KEEP-ALIVE (the project re-hellos every 10 s when frames
+      // stop): ignore it unless the ids went back to 1 (a project restart) or this is the first hello on this connection.
+      const restarted = ev.id <= this.evHigh;
+      this.gotHello = true;
+      this.zoom = Number(ev.args[4] ?? 100); // the hello carries the zoom; a restart sends 100
+      this.mouse.down = false;
+    }
     if (ev.type === 'h' || ev.type === 'x') {
       const [W, H] = ev.type === 'h' ? ev.args.slice(1, 3).map(Number) : ev.args.slice(0, 2).map(Number);
       if (ev.type === 'h') this.K = Number(ev.args[3] ?? 1);
@@ -167,8 +184,17 @@ export class FakeServer {
       if (this.autoFrame) this.sendFull().catch(() => {});
     }
   }
+  /** `st` status text; a navigation in progress starts with "loading " (docs/protocol.md "Status", LOADING SIGNAL). */
   setStatus(text) {
     this.conn.send([['☁ st', text]]);
+  }
+  /** Loading status: `loading <url>` or, with a percentage, `loading <pct>% <url>`. */
+  setLoading(url, pct) {
+    this.setStatus(pct === undefined ? `loading ${url}` : `loading ${pct}% ${url}`);
+  }
+  /** Events received since `cursor` (default: since the last nextEvent consumption point), optionally of some types. */
+  eventsSince(cursor, ...types) {
+    return this.events.slice(cursor).filter((e) => types.length === 0 || types.includes(e.type));
   }
   /** Frames we may have unacked: K-1 with a ring, 1 without. */
   get window() {

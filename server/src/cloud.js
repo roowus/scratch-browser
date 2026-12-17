@@ -13,10 +13,35 @@ import { WebSocketServer } from 'ws';
 
 const CLOSE_GENERIC = 4000;
 
+/** Liveness defaults; overridable per server (tests use short values). Two missed pongs = client gone (sleep, dropped wifi). */
+const PING_INTERVAL_MS = 20_000;
+const PING_TIMEOUT_MS = 45_000;
+
+/**
+ * Coerce a cloud value to the string the protocol expects, or null when it is not a primitive.
+ * JSON can carry objects with a non-callable own `toString`, and plain `String(value)` would then throw
+ * ("Cannot convert object to primitive value") from inside a WebSocket message handler, taking the whole
+ * server process down. Malformed values must only affect their own connection.
+ */
+function cloudString(value) {
+  switch (typeof value) {
+    case 'string':
+      return value;
+    case 'number':
+    case 'boolean':
+    case 'bigint':
+      return String(value);
+    default:
+      return null;
+  }
+}
+
 /** One connected project. Emits 'ready' ({projectId,user}), 'set' (name,value), 'close'. */
 export class CloudConnection extends EventEmitter {
-  constructor(ws, request) {
+  constructor(ws, request, { pingIntervalMs = PING_INTERVAL_MS, pingTimeoutMs = PING_TIMEOUT_MS } = {}) {
     super();
+    this.pingIntervalMs = pingIntervalMs;
+    this.pingTimeoutMs = pingTimeoutMs;
     this.ws = ws;
     this.request = request;
     this.ready = false;
@@ -25,9 +50,43 @@ export class CloudConnection extends EventEmitter {
     /** Last known value of every variable, from either side. */
     this.vars = new Map();
 
-    ws.on('message', (data, isBinary) => this.#onMessage(data, isBinary));
-    ws.on('close', () => this.emit('close'));
+    // A malformed message (or a listener throwing on one) must close only this connection, never the process.
+    ws.on('message', (data, isBinary) => {
+      try {
+        this.#onMessage(data, isBinary);
+      } catch {
+        this.#fail('invalid message');
+      }
+    });
+    ws.on('close', () => {
+      try {
+        this.emit('close');
+      } catch {
+        /* a close listener must not crash the server either */
+      }
+    });
     ws.on('error', () => {}); // 'close' follows; nothing else to do
+    // Half-open sockets (client slept / dropped wifi) never emit 'close' on their own and would hold the session slot for
+    // hours. Ping periodically; if nothing (not even a pong) comes back within the timeout, terminate.
+    this.#lastSeen = Date.now();
+    ws.on('pong', () => (this.#lastSeen = Date.now()));
+    this.#pingTimer = setInterval(() => {
+      if (ws.readyState !== ws.OPEN) return this.#stopLiveness();
+      if (Date.now() - this.#lastSeen > this.pingTimeoutMs) {
+        this.ws.terminate(); // fires 'close' -> the session and its slot are freed
+        return;
+      }
+      ws.ping();
+    }, this.pingIntervalMs);
+    this.#pingTimer.unref?.();
+  }
+
+  #pingTimer = null;
+  #lastSeen = Date.now();
+
+  #stopLiveness() {
+    clearInterval(this.#pingTimer);
+    this.#pingTimer = null;
   }
 
   /**
@@ -41,7 +100,8 @@ export class CloudConnection extends EventEmitter {
     const pairs = Symbol.iterator in Object(updates) ? updates : Object.entries(updates);
     const lines = [];
     for (const [name, value] of pairs) {
-      const v = String(value);
+      const v = cloudString(value);
+      if (v === null) continue; // internal values are strings, but never serialise an invalid one
       this.vars.set(name, v);
       lines.push(JSON.stringify({ method: 'set', name, value: v }));
     }
@@ -51,11 +111,16 @@ export class CloudConnection extends EventEmitter {
   }
 
   close(code = 1000, reason = '') {
-    this.ws.close(code, reason);
+    this.#stopLiveness();
+    try {
+      this.ws.close(code, reason);
+    } catch {
+      /* already closing */
+    }
   }
 
   #fail(reason) {
-    this.ws.close(CLOSE_GENERIC, reason);
+    this.close(CLOSE_GENERIC, reason);
   }
 
   #onMessage(data, isBinary) {
@@ -80,8 +145,12 @@ export class CloudConnection extends EventEmitter {
         this.#fail('expected handshake');
         return false;
       }
-      this.projectId = String(msg.project_id ?? '');
-      this.user = String(msg.user ?? '');
+      this.projectId = cloudString(msg.project_id ?? '');
+      this.user = cloudString(msg.user ?? '');
+      if (this.projectId === null || this.user === null) {
+        this.#fail('invalid handshake');
+        return false;
+      }
       this.ready = true;
       this.emit('ready', { projectId: this.projectId, user: this.user });
       return true;
@@ -93,8 +162,8 @@ export class CloudConnection extends EventEmitter {
           this.#fail('invalid variable name');
           return false;
         }
-        if (msg.value === undefined || msg.value === null) return true; // invalid value: ignore
-        const value = String(msg.value);
+        const value = cloudString(msg.value);
+        if (value === null) return true; // invalid value: ignore
         this.vars.set(msg.name, value);
         this.emit('set', msg.name, value);
         return true;
@@ -162,16 +231,35 @@ export function deflateOptions(v) {
  * handshake); listen for `conn.on('ready', ...)` to start talking to it.
  * Resolves to { wss, port, close() }.
  */
-export function startCloudServer({ port = 9080, host = '127.0.0.1', onConnection, httpHandler, perMessageDeflate = false } = {}) {
+export function startCloudServer({
+  port = 9080,
+  host = '127.0.0.1',
+  onConnection,
+  httpHandler,
+  perMessageDeflate = false,
+  pingIntervalMs = PING_INTERVAL_MS,
+  pingTimeoutMs = PING_TIMEOUT_MS,
+} = {}) {
   return new Promise((resolve, reject) => {
     // One port for both: WebSocket upgrades go to the cloud protocol, plain HTTP requests go to `httpHandler`
     // (used to serve the player page from the same origin, so the page can connect back to where it came from).
-    const httpServer = http.createServer(
-      httpHandler ?? ((req, res) => {
-        res.writeHead(426, { 'content-type': 'text/plain' });
-        res.end('This is a cloud-variable WebSocket server.\n');
-      }),
-    );
+    const handler = httpHandler ?? ((req, res) => {
+      res.writeHead(426, { 'content-type': 'text/plain' });
+      res.end('This is a cloud-variable WebSocket server.\n');
+    });
+    const httpServer = http.createServer((req, res) => {
+      try {
+        handler(req, res);
+      } catch {
+        // A request handler bug must fail this request, not the whole server.
+        try {
+          if (!res.headersSent) res.writeHead(500, { 'content-type': 'text/plain' });
+          res.end('internal error\n');
+        } catch {
+          res.destroy();
+        }
+      }
+    });
     const wss = new WebSocketServer({
       server: httpServer,
       maxPayload: 1 << 20, // client->server messages are tiny (input events)
@@ -180,7 +268,21 @@ export function startCloudServer({ port = 9080, host = '127.0.0.1', onConnection
     httpServer.once('error', reject);
     httpServer.once('listening', () => {
       httpServer.off('error', reject);
-      wss.on('connection', (ws, request) => onConnection?.(new CloudConnection(ws, request)));
+      // A runtime server error must not become an unhandled 'error' event (which terminates Node).
+      httpServer.on('error', (err) => console.error(`[cloud] http server error: ${err?.message ?? err}`));
+      wss.on('error', (err) => console.error(`[cloud] websocket server error: ${err?.message ?? err}`));
+      wss.on('connection', (ws, request) => {
+        try {
+          onConnection?.(new CloudConnection(ws, request, { pingIntervalMs, pingTimeoutMs }));
+        } catch {
+          // A failing session initialiser must not take down every other connection.
+          try {
+            ws.close(CLOSE_GENERIC, 'internal error');
+          } catch {
+            /* already closing */
+          }
+        }
+      });
       const actualPort = httpServer.address().port;
       resolve({
         wss,

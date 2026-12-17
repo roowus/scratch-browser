@@ -65,6 +65,7 @@ test('protocol violations close the connection with 4000', async () => {
     ['unknown method', hello + JSON.stringify({ method: 'explode' }) + '\n'],
     ['empty variable name', hello + JSON.stringify({ method: 'set', name: '', value: 1 }) + '\n'],
     ['duplicate handshake', hello + hello],
+    ['non-primitive handshake fields', JSON.stringify({ method: 'handshake', project_id: { toString: 1 }, user: 't' }) + '\n'],
   ];
   for (const [label, payload] of cases) {
     const { server, url } = await setup();
@@ -82,9 +83,19 @@ test('an invalid value is ignored, not fatal', async () => {
   const ws = new WebSocket(url);
   await once(ws, 'open');
   ws.send(hello + JSON.stringify({ method: 'set', name: '☁ a' }) + '\n');
+  // JSON can carry objects whose own toString is not callable: String(value) used to throw inside the message
+  // handler and terminate the process. Such values are invalid cloud values and must simply be ignored.
+  ws.send(JSON.stringify({ method: 'set', name: '☁ b', value: { toString: 1 } }) + '\n');
+  ws.send(JSON.stringify({ method: 'set', name: '☁ c', value: { nested: true } }) + '\n');
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(ws.readyState, WebSocket.OPEN);
   assert.equal(conns[0].vars.has('☁ a'), false);
+  assert.equal(conns[0].vars.has('☁ b'), false);
+  assert.equal(conns[0].vars.has('☁ c'), false);
+  // the connection still works afterwards
+  const got = once(conns[0], 'set');
+  ws.send(JSON.stringify({ method: 'set', name: '☁ ok', value: 1 }) + '\n');
+  assert.deepEqual(await got, ['☁ ok', '1']);
   ws.close();
   await server.close();
 });
@@ -106,5 +117,46 @@ test('each connection has independent state', async () => {
   assert.equal(conns[1].vars.has('☁ x'), false);
   a.close();
   b.close();
+  await server.close();
+});
+
+test('a failing onConnection closes only that socket, not the process', async () => {
+  const server = await startCloudServer({
+    port: 0,
+    onConnection() {
+      throw new Error('session initialiser failed');
+    },
+  });
+  const ws = new WebSocket(`ws://127.0.0.1:${server.port}`);
+  await once(ws, 'open');
+  const [code] = await once(ws, 'close');
+  assert.equal(code, 4000);
+  assert.equal((await fetch(`http://127.0.0.1:${server.port}/`)).status, 426);
+  await server.close();
+});
+
+test('a client that stops responding to pings is terminated so its slot frees up', async () => {
+  // Short intervals: this must run in seconds, not real time.
+  const conns = [];
+  const server = await startCloudServer({
+    port: 0,
+    pingIntervalMs: 100,
+    pingTimeoutMs: 400,
+    onConnection: (c) => conns.push(c),
+  });
+  const ws = new WebSocket(`ws://127.0.0.1:${server.port}`);
+  await once(ws, 'open');
+  ws.send(hello);
+  await new Promise((r) => setTimeout(r, 60));
+  // Simulate a dead client: stop READING the socket. The kernel keeps the TCP connection alive, the ws library can no longer
+  // auto-pong, so the server must notice the silence and terminate on its own.
+  ws._socket.pause();
+  const [what] = await Promise.race([
+    once(conns[0], 'close').then(() => ['server closed']),
+    new Promise((r) => setTimeout(() => r(['timeout']), 4000)),
+  ]);
+  assert.equal(what, 'server closed', 'the server must drop a dead connection on its own');
+  assert.equal(conns[0].ws.readyState, WebSocket.CLOSED);
+  ws._socket.resume();
   await server.close();
 });

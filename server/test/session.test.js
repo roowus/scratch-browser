@@ -205,12 +205,52 @@ bt('dialogs are dismissed and do not block the page', async (t) => {
   await waitFor(async () => (await s.page.title()) === 'after alert');
 });
 
-bt('popups are denied (only one page ever exists)', async (t) => {
+bt('popups never open a second page: a target=_blank link and window.open take the main page there', async (t) => {
   const s = await open(t);
   await s.navigate(fixture.base + '/');
-  await s.click(50, 100); // target=_blank link
-  await s.click(50, 170); // window.open
-  await sleep(400);
+  await s.click(50, 100); // target=_blank link to /long
+  await waitFor(() => s.page.url().endsWith('/long'));
+  assert.equal(s.page.context().pages().length, 1);
+  await waitFor(() => s.status().startsWith('Long Page'));
+  await sleep(1100); // past the popup cool-down
+  await s.back();
+  assert.equal(s.page.url(), fixture.base + '/');
+  await s.click(50, 170); // window.open('/form')
+  await waitFor(() => s.page.url().endsWith('/form'));
+  await sleep(300);
+  assert.equal(s.page.context().pages().length, 1);
+});
+
+bt('popup storm: the first popup wins, the rest are closed; a popup without user input is ignored; later popups work again', async (t) => {
+  const s = await open(t, { popupGestureMs: 1000 });
+  await s.navigate(fixture.base + '/storm');
+  await s.click(50, 50); // opens 6 popups at once
+  await waitFor(() => s.page.url().endsWith('/form?n=0'));
+  await sleep(700);
+  assert.equal(s.page.url(), fixture.base + '/form?n=0', 'only the first popup was followed');
+  assert.equal(s.page.context().pages().length, 1, 'every other popup was closed');
+
+  // a page that opens a popup from a timer, with no input from the user: ignored
+  await sleep(1100);
+  await s.navigate(fixture.base + '/auto-popup');
+  await sleep(900); // the popup opens 100 ms after load; navigating is not an input gesture
+  assert.ok(s.page.url().endsWith('/auto-popup'), s.page.url());
+  assert.equal(s.page.context().pages().length, 1);
+  await s.navigate(fixture.base + '/storm');
+  await sleep(1100);
+  await s.click(350, 50); // a second, single popup after the cool-down
+  await waitFor(() => s.page.url().endsWith('/long?second'));
+});
+
+bt('a popup that opens while a navigation is in flight is closed and the navigation wins', async (t) => {
+  const s = await open(t);
+  await s.navigate(fixture.base + '/storm');
+  const slow = s.navigate(fixture.base + '/slow');
+  await s.page.evaluate(() => window.open('/form?during'), undefined, { isolatedContext: false }).catch(() => {});
+  const r = await slow;
+  assert.equal(r.ok, true, r.error);
+  await sleep(500);
+  assert.ok(s.page.url().endsWith('/slow'), s.page.url());
   assert.equal(s.page.context().pages().length, 1);
 });
 
@@ -447,6 +487,24 @@ test('proxy: the connection is pinned to the checked address, not to a fresh DNS
   const res = await rawRequest(proxy.port, `GET http://pinned.invalid:${fixture.port}/form HTTP/1.1\r\nHost: pinned.invalid\r\nConnection: close\r\n\r\n`);
   assert.match(res, /^HTTP\/1\.1 200/);
   assert.match(res, /Form/);
+});
+
+test('proxy: a malformed upstream response is a 502 and does not take the server down', async (t) => {
+  // llhttp accepts a status line that Node's ServerResponse then refuses ("000"); writeHead used to throw out of
+  // the response callback, which is an uncaught exception. A malicious page could crash the server this way.
+  const upstream = net.createServer((sock) => {
+    sock.once('data', () => sock.end('HTTP/1.1 000 Not A Status\r\nContent-Length: 0\r\n\r\n'));
+  });
+  await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
+  t.after(() => upstream.close());
+  const { proxy } = await withProxy(t, allowLoopback);
+  const target = `http://127.0.0.1:${upstream.address().port}/`;
+  const res = await rawRequest(proxy.port, `GET ${target} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`);
+  assert.match(res, /^HTTP\/1\.1 502 /);
+
+  const ok = await rawRequest(proxy.port, `GET ${fixture.base}/form HTTP/1.1\r\nHost: 127.0.0.1:${fixture.port}\r\nConnection: close\r\n\r\n`);
+  assert.match(ok, /^HTTP\/1\.1 200/);
+  assert.match(ok, /Form/);
 });
 
 bt('screenshot: the fast CDP capture is pixel-identical to Playwright\'s and has the viewport size', async (t) => {

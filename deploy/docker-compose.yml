@@ -1,0 +1,98 @@
+# Scratch Browser public deployment: Caddy (TLS, auth) -> the server in a locked-down container.
+#
+#   cd deploy && docker compose up -d
+#
+# Requires (see deploy/README.md for the full walkthrough):
+#   * player/browser.html and player/bench.html built on the host (scripts/run-local.sh steps 1-2),
+#   * deploy/Caddyfile with your domain and an auth hash,
+#   * an .env next to this file with DOMAIN (and optionally MAX_SESSIONS / ACME_EMAIL).
+
+x-app-env: &app-env
+  # The server must listen on the container interface; Caddy reaches it as "app:9080".
+  HOST: 0.0.0.0
+  PORT: "9080"
+  # Sessions: each is one Chromium context. 4 GB of RAM fits about 3; leave 1 for the page heap headroom.
+  MAX_SESSIONS: "${MAX_SESSIONS:-3}"
+  # Server-side per-session caps already exist in BrowserSession: 10 min idle, 1 h lifetime, 768 MiB page heap.
+  # Measured-good capture settings (docs/capture-and-compression.md):
+  SCREENCAST: "1"
+  SCREENCAST_MIN_MS: "33"
+  WS_DEFLATE: "1"
+  # First page every session opens.
+  START_URL: "${START_URL:-https://example.com}"
+  # NEVER set ALLOW_PRIVATE=1 here: policy.js blocks loopback/LAN/metadata URLs, and this container's
+  # network namespace is the second layer that makes that promise real (see docs/hosting.md).
+
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: scratch-browser
+    restart: unless-stopped
+    # ---- isolation (docs/hosting.md section 2). The container IS the sandbox; nothing here is optional. ----
+    user: "1000:1000"
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256 # Chromium forks a process per renderer/session; 256 is far above real use
+    mem_limit: 3g # hard ceiling for ALL sessions together (each page heap is capped at 768 MiB by --js-flags)
+    cpus: "1.75" # leave a core for Caddy + the host
+    ulimits:
+      nofile: 4096
+    tmpfs:
+      - /tmp:size=512m,mode=1777 # Chromium scratch space (--disable-dev-shm-usage is in LAUNCH_ARGS)
+      - /dev/shm:size=64m
+    environment: *app-env
+    networks:
+      - internal
+    # No ports: the app is reachable ONLY through the internal network. Caddy publishes 80/443.
+
+  # Optional (public hosting with a hostile-egress story): route the app container's ENTIRE egress
+  # through a VPN container (e.g. gluetun) so sites see the VPN's IP, not the VPS's. The server does
+  # not need to know: session.js already forces every request through a per-session filtering proxy
+  # whose sockets inherit the container's routes. Uncomment and remove the `networks` block above.
+  #
+  #   network_mode: "service:vpn"   # replaces `networks`; Caddy then reaches the app via the VPN
+  #                                 # container's loopback — use `app` service name resolution through
+  #                                 # `network_mode` sharing: connect Caddy to gluetun's network instead.
+  # vpn:
+  #   image: qmcgaw/gluetun
+  #   cap_add: ["NET_ADMIN"]
+  #   devices: ["/dev/net/tun:/dev/net/tun"]
+  #   environment:
+  #     VPN_SERVICE_PROVIDER: mullvad # ~$5/mo, no logs, allows P2P/automation on most servers
+  #     VPN_TYPE: wireguard
+  #     # ... your WireGuard keys (see gluetun wiki)
+  #   restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    cap_add: ["NET_BIND_SERVICE"]
+    environment:
+      DOMAIN: "${DOMAIN:?set DOMAIN in .env}"
+      ACME_EMAIL: "${ACME_EMAIL:-}"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp" # HTTP/3
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - internal
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+networks:
+  internal:
+    driver: bridge
+    # Fixed subnet so the host-level egress firewall rules in deploy/README.md (nftables: block this
+    # bridge from reaching RFC1918 + 169.254.169.254) are deterministic.
+    ipam:
+      config:
+        - subnet: 172.30.66.0/24
