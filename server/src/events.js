@@ -20,12 +20,14 @@ const STR = 'str';
  * Per type: argument kinds in order, with ranges for ints. The number of args is the arity; the LAST
  * argument of a type keeps any further commas (so URLs and typed text survive).
  * Ranges: [min, max] ints are clamped into the range (after rounding), non-numbers drop the event.
+ * `optional: true` marks TRAILING arguments an older project does not send (they are simply absent from `args`).
  */
 export const EVENT_TYPES = {
   h: [
     { name: 'ver', kind: INT, min: 0, max: 255 },
     { name: 'W', kind: INT, min: 1, max: 9999 },
     { name: 'H', kind: INT, min: 1, max: 9999 },
+    { name: 'K', kind: INT, min: 1, max: 7, optional: true }, // ring slots the project has (f0..f{K-1}); missing = 1 (old project)
   ],
   a: [{ name: 'seq', kind: INT, min: 0, max: 2 ** 31 - 1 }],
   n: [{ name: 'url', kind: STR }],
@@ -38,6 +40,11 @@ export const EVENT_TYPES = {
     { name: 'y', kind: INT, min: -9999, max: 9999 },
     { name: 'dy', kind: INT, min: -100000, max: 100000 },
   ],
+  // mouse move over the page area (scene px); lets the page react to hover (menus, tooltips, highlighted buttons)
+  m: [
+    { name: 'x', kind: INT, min: -9999, max: 9999 },
+    { name: 'y', kind: INT, min: -9999, max: 9999 },
+  ],
   k: [{ name: 'key', kind: STR }],
   t: [{ name: 'text', kind: STR }],
   b: [],
@@ -46,6 +53,7 @@ export const EVENT_TYPES = {
   x: [
     { name: 'W', kind: INT, min: 1, max: 9999 },
     { name: 'H', kind: INT, min: 1, max: 9999 },
+    { name: 'last', kind: INT, min: 0, max: 2 ** 31 - 1, optional: true }, // seq the project has consumed so far (lets the server tell a resync from an echo)
   ],
 };
 
@@ -81,16 +89,24 @@ export function parseEvent(text) {
 
   const args = [];
   for (let i = 0; i < spec.length; i++) {
-    if (tail === null) return null; // too few args
+    if (tail === null) {
+      if (spec[i].optional) break; // an older project does not send the trailing optional arguments
+      return null; // too few args
+    }
     let raw;
     if (i === spec.length - 1) {
       raw = tail; // the last argument keeps its commas
       tail = null;
     } else {
       const c = tail.indexOf(',');
-      if (c < 0) return null;
-      raw = tail.slice(0, c);
-      tail = tail.slice(c + 1);
+      if (c < 0) {
+        if (!spec[i + 1].optional) return null;
+        raw = tail;
+        tail = null;
+      } else {
+        raw = tail.slice(0, c);
+        tail = tail.slice(c + 1);
+      }
     }
     if (spec[i].kind === INT) {
       const v = parseInt_(raw, spec[i]);

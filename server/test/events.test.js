@@ -130,3 +130,22 @@ test('deduper does not advance on invalid events and reset() starts over', () =>
   d.reset();
   assert.deepEqual(d.push('1,b').map((e) => e.id), [1]);
 });
+
+test('ring: `h` carries an optional 4th argument K, `x` an optional 3rd argument last; old projects send neither', () => {
+  assert.deepEqual(parseEvent('1,h,1,960,672,3').args, [1, 960, 672, 3]);
+  assert.deepEqual(parseEvent('1,h,1,960,672').args, [1, 960, 672]);
+  assert.deepEqual(parseEvent('1,h,1,960,672,99').args, [1, 960, 672, 7], 'clamped to the 7 slots 10 cloud variables allow');
+  assert.equal(parseEvent('1,h,1,960,672,x'), null);
+  assert.equal(parseEvent('1,h,1,960'), null, 'the required arguments are still required');
+  assert.deepEqual(parseEvent('2,x,480,336,57').args, [480, 336, 57]);
+  assert.deepEqual(parseEvent('2,x,480,336').args, [480, 336]);
+  assert.equal(parseEvent('2,x,480'), null);
+  assert.deepEqual(parseUpstream('1,h,1,960,672,3¦2,a,1¦3,x,960,672,2').events.map((e) => e.type), ['h', 'a', 'x']);
+});
+
+test('mouse move events (m,x,y) parse, clamp and drop garbage', () => {
+  assert.deepEqual(parseUpstream('3,m,120,45').events, [{ id: 3, type: 'm', args: [120, 45] }]);
+  assert.deepEqual(parseUpstream('4,m,99999,-99999').events[0].args, [9999, -9999]);
+  assert.equal(parseUpstream('5,m,abc,2').events.length, 0, 'non-numeric coordinate drops the event');
+  assert.equal(parseUpstream('6,m,12').events.length, 0, 'missing coordinate drops the event');
+});
