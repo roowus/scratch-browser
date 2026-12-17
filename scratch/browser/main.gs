@@ -89,7 +89,7 @@ proc tunables {
 %define B_GEAR 12
 list btn_x = [6, 42, 78, 116, 512, 568, 604, 660, 696, 752, 808, 874];
 list btn_w = [32, 32, 32, 392, 52, 32, 52, 32, 52, 52, 62, 60];
-list btn_label = ["<", ">", "", "", "Type", "-", "", "+", "Small", "Full", "Normal", "Set"];
+list btn_label = ["<", ">", "", "", "Type", "-", "", "+", "Small", "Full", "Normal", ""];   # the last is the settings button: a drawn gear icon (draw_gear), no text
 list zoom_lv = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];   # Chrome's zoom levels
 var ZOOM_100 = 8;           # index of 100 in zoom_lv
 var BTN_Y = 8;
@@ -264,6 +264,45 @@ proc fill x, y, w, h, color {
     pen_up;
 }
 
+# Rectangle with BEVELED corners (user feedback: the settings panel must not look like a pill/cylinder; the plain `fill`
+# draws one stroke as tall as the shape, so a tall panel gets semicircular ends). Drawn as three horizontal bands with
+# the corner rows inset by the bevel size r; every endpoint is inset by half its own pen size so the round caps do not
+# bulge past the shape. r = 0 or a small shape falls back to the plain fill.
+proc fill_bevel x, y, w, h, color, r {
+    # Rectangle with BEVELED corners (user feedback: the settings panel must not look like a pill/cylinder). The pen has
+    # ROUND caps, so any stroke as tall as the shape ends in semicircles; instead the shape is built from thin horizontal
+    # bands (6 px), each inset by its chamfer amount: the top and bottom bands are pulled in by up to r. Bands are drawn
+    # top to bottom; the last one is clipped to what is left of h. A tiny shape or r = 0 is one plain band.
+    set_pen_color $color;
+    pen_up;
+    local bh = 6;
+    local rows = floor(($h - 1) / bh) + 1;
+    local i = 0;
+    local top = 0;
+    local size = 0;
+    local inset = 0;
+    repeat rows {
+        top = $y + i * bh;
+        size = bh;
+        if top + size > $y + $h {
+            size = $y + $h - top;
+        }
+        inset = $r - i * bh;
+        if $y + $h - top < inset {
+            inset = $y + $h - top;      # the bottom chamfer
+        }
+        if inset < 0 {
+            inset = 0;
+        }
+        set_pen_size size;
+        goto $x + inset + size / 2 - STAGE_W / 2, STAGE_H / 2 - top - size / 2;
+        pen_down;
+        goto $x + $w - inset - size / 2 - STAGE_W / 2, STAGE_H / 2 - top - size / 2;
+        pen_up;
+        i += 1;
+    }
+}
+
 # Stamp text with 8x16 glyph costumes (scaled by sz, 1 or 2). x,y = top-left of the first cell, UI px.
 # lit = 1: light text (the glyphs are black; brightness +100 turns the stamp white), for the active segment of the switch.
 proc text x, y, str, sz, maxc, lit {
@@ -356,6 +395,8 @@ proc draw_button i {
         }
         if $i == B_RELOAD {
             draw_reload;            # a circular-arrow icon instead of the letter "R"
+        } elif $i == B_GEAR {
+            draw_gear;              # a gear icon instead of the word "Set" (user feedback)
         }
         text btn_x[$i] + (btn_w[$i] - length lab * 8) / 2, BTN_Y + 8, lab, 1, 20, 0;
     }
@@ -390,6 +431,46 @@ proc draw_reload {
     pen_down;
     icon_goto 103.4, 24.3;
     icon_goto 98.8, 22.3;
+    pen_up;
+}
+
+# The gear icon for the settings button (user feedback: a real icon, not the word "Set"). Same technique as the reload
+# icon: pen strokes over the button pill, 2 px line. An 8-tooth gear: an octagon-approximated circle of radius 7, eight
+# radial teeth from radius 7 out to 10 at every 45 degrees, and a centre hole stamped in the button colour.
+proc icon_goto ux, uy {
+    goto $ux - STAGE_W / 2, STAGE_H / 2 - $uy;
+}
+
+proc draw_gear {
+    local cx = btn_x[B_GEAR] + btn_w[B_GEAR] / 2;
+    local cy = BTN_Y + BTN_H / 2;
+    set_pen_color 0x202020;
+    set_pen_size 2;
+    pen_up;
+    # the ring: a 16-gon approximation of a radius-7 circle
+    local a = 0;
+    repeat 16 {
+        icon_goto cx + 7 * cos(a * 22.5), cy + 7 * sin(a * 22.5);
+        if a == 0 {
+            pen_down;
+        }
+        a++;
+    }
+    pen_up;
+    # eight teeth: radial strokes from r = 6.5 out to r = 10.5
+    a = 0;
+    repeat 8 {
+        icon_goto cx + 6.5 * cos(a * 45), cy + 6.5 * sin(a * 45);
+        pen_down;
+        icon_goto cx + 10.5 * cos(a * 45), cy + 10.5 * sin(a * 45);
+        pen_up;
+        a++;
+    }
+    # the centre hole: a dot in the button's own colour
+    set_pen_color C_BTN;
+    set_pen_size 5;
+    icon_goto cx, cy;
+    pen_down;
     pen_up;
 }
 
@@ -934,9 +1015,9 @@ proc menu_draw_row k {
 
 proc draw_menu {
     menu_dirty = 0;
-    fill MENU_X + 6, MENU_Y + 6, MENU_W, MENU_H, 0x202020;      # a drop edge so the panel reads over any page
-    fill MENU_X, MENU_Y, MENU_W, MENU_H, C_FIELD;
-    fill MENU_X, MENU_Y, MENU_W, 40, C_ACTIVE;
+    fill_bevel MENU_X + 6, MENU_Y + 6, MENU_W, MENU_H, 0x202020, 10;      # a drop edge so the panel reads over any page
+    fill_bevel MENU_X, MENU_Y, MENU_W, MENU_H, C_FIELD, 10;
+    fill_bevel MENU_X, MENU_Y, MENU_W, 40, C_ACTIVE, 10;
     text MENU_X + (MENU_W - length "Settings" * 8) / 2, MENU_Y + 12, "Settings", 1, 20, 1;
     fill MENU_X + MENU_W - 36, MENU_Y + 6, MENU_XBTN, MENU_XBTN, C_XCLOSE;
     text MENU_X + MENU_W - 36 + 10, MENU_Y + 12, "X", 1, 4, 1;
