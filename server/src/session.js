@@ -196,9 +196,13 @@ export class FilteringProxy {
   #check;
   #dial;
   port = 0;
+  /** Diagnostics: how many CONNECTs were refused, and the last ones with host and reason (status line / ops). */
+  refusedCount = 0;
+  refused = []; // [{host, port, reason, at}] last 20, oldest first
 
   /**
-   * @param check async (hostname) => {ok, addresses?, hostname?, reason?}
+   * @param check async (hostname, {fresh}?) => {ok, addresses?, hostname?, reason?}; `fresh` asks for a resolve that
+   *   bypasses the TTL cache (the one retry a transient DNS failure gets)
    * @param onBlocked ({url, reason}) => void
    * @param dial (TESTS ONLY) (address, port) => [address, port] to actually connect to
    */
@@ -235,8 +239,20 @@ export class FilteringProxy {
   }
 
   async #target(host, shownUrl) {
-    const r = await this.#check(bareHost(host));
-    if (!r.ok) this.onBlocked({ url: shownUrl, reason: r.reason });
+    let r = await this.#check(bareHost(host));
+    // A failed DNS LOOKUP is often transient (a rate-limited resolver, a slow CDN nameserver) and users see it as
+    // "the proxy couldn't establish a secure connection" on exactly the sites that load dozens of hosts. Retry once
+    // with a fresh resolve (the TTL cache bypassed). A policy BLOCK is a decision, never a mistake: no retry, no
+    // second resolve.
+    if (!r.ok && r.reason === 'could not resolve host') {
+      r = await this.#check(bareHost(host), { fresh: true });
+    }
+    if (!r.ok) {
+      this.onBlocked({ url: shownUrl, reason: r.reason });
+      this.refusedCount++;
+      this.refused.push({ host: bareHost(host), reason: r.reason, at: Date.now() });
+      if (this.refused.length > 20) this.refused.shift();
+    }
     return r;
   }
 
@@ -249,7 +265,7 @@ export class FilteringProxy {
       try {
         return await new Promise((resolve, reject) => {
           const sock = net.connect({ host: h, port: p });
-          sock.setTimeout(15_000, () => sock.destroy(new Error('connect timeout')));
+          sock.setTimeout(20_000, () => sock.destroy(new Error('connect timeout'))); // was 15s: far CDN hosts on game sites ran close to it
           sock.once('error', reject);
           sock.once('connect', () => {
             sock.removeListener('error', reject);
@@ -519,6 +535,11 @@ export class BrowserSession extends EventEmitter {
   lastBlocked = null;
   blockedCount = 0;
 
+  /** Proxy CONNECT diagnostics for the status line / ops: refusal count and the last refusals with host and reason. */
+  proxyDiagnostics() {
+    return { refusedCount: this.#proxy?.refusedCount ?? 0, refused: this.#proxy ? [...this.#proxy.refused] : [] };
+  }
+
   constructor(opts = {}) {
     super();
     this.#opts = {
@@ -585,7 +606,7 @@ export class BrowserSession extends EventEmitter {
       // would make Playwright re-send its own, incomplete client-hint override that workers and iframes would then see.
       if (this.#opts.userAgent) identity.userAgent = this.#opts.userAgent;
       this.#proxy = new FilteringProxy({
-        check: (host) => this.#check(`http://${host.includes(':') ? `[${host}]` : host}/`),
+        check: (host, { fresh = false } = {}) => this.#check(`http://${host.includes(':') ? `[${host}]` : host}/`, fresh),
         onBlocked: (b) => {
           this.lastBlocked = b;
           this.blockedCount++;
@@ -665,8 +686,16 @@ export class BrowserSession extends EventEmitter {
   // Policy enforcement
   // -------------------------------------------------------------------------------------------
 
-  async #check(url) {
-    return checkUrl(url, { resolve: this.#resolve, allowPrivate: this.#opts.allowPrivateNetworks });
+  async #check(url, fresh = false) {
+    // fresh = the ONE retry a transient DNS failure gets: the TTL cache bypassed, the raw resolver asked again
+    return checkUrl(url, { resolve: fresh ? (this.#opts.resolve ?? defaultResolve) : this.#resolve, allowPrivate: this.#opts.allowPrivateNetworks });
+  }
+
+  /** #check with the one retry a transient DNS failure gets (used by every per-request path: route, websocket, proxy). */
+  async #checkRetry(url) {
+    let r = await this.#check(url);
+    if (!r.ok && r.reason === 'could not resolve host') r = await this.#check(url, true);
+    return r;
   }
 
   async #onRoute(route) {
@@ -674,7 +703,7 @@ export class BrowserSession extends EventEmitter {
     try {
       // Requests that never touch the network.
       if (/^(data|blob):/i.test(url) || url === 'about:blank') return await route.continue();
-      const r = await this.#check(url);
+      const r = await this.#checkRetry(url);
       if (!r.ok) {
         this.lastBlocked = { url, reason: r.reason };
         this.blockedCount++;
@@ -691,7 +720,7 @@ export class BrowserSession extends EventEmitter {
     try {
       const u = new URL(ws.url());
       const httpUrl = (u.protocol === 'wss:' ? 'https:' : 'http:') + u.href.slice(u.protocol.length);
-      const r = await this.#check(httpUrl);
+      const r = await this.#checkRetry(httpUrl);
       if (!r.ok) {
         this.lastBlocked = { url: ws.url(), reason: r.reason };
         this.blockedCount++;
@@ -842,7 +871,23 @@ export class BrowserSession extends EventEmitter {
     this.#polling = true;
     try {
       // patchright evaluates in an isolated world by default; the mutation counter lives in the page's own world.
-      const sig = await this.#page.evaluate(() => `${window.__sbm | 0}|${window.scrollX}|${window.scrollY}|${document.readyState}`, undefined, { isolatedContext: false });
+      // patchright also strips ALL init scripts (measured: the addInitScript of MUTATION_COUNTER_SCRIPT never runs),
+      // so the poll (re)installs the counter whenever it is missing -- that is one extra evaluate right after a
+      // navigation, where the old document (and its counter) is gone anyway.
+      const sig = await this.#page.evaluate(() => {
+        if (window.__sbm === undefined) {
+          try {
+            window.__sbm = 0;
+            new MutationObserver(() => {
+              window.__sbm++;
+            }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+            const sheet = new CSSStyleSheet();
+            sheet.replaceSync('*{caret-color:transparent!important}');
+            document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+          } catch {}
+        }
+        return `${window.__sbm | 0}|${window.scrollX}|${window.scrollY}|${document.readyState}`;
+      }, undefined, { isolatedContext: false });
       if (this.#closed) return;
       const [m] = sig.split('|');
       const changed = sig !== this.#lastScroll || Number(m) !== this.#lastMutations;
@@ -987,7 +1032,7 @@ export class BrowserSession extends EventEmitter {
     this.#ready();
     const target = normaliseInput(text);
     if (target === null) return { ok: false, error: 'empty input' };
-    const checked = await this.#check(target);
+    const checked = await this.#checkRetry(target);
     if (!checked.ok) {
       this.lastBlocked = { url: target, reason: checked.reason };
       this.blockedCount++;
@@ -1633,7 +1678,18 @@ export class BrowserSession extends EventEmitter {
         this.emit('dirty');
         return;
       }
-      const sig = await this.#page.evaluate(() => `${window.__sbm | 0}|${window.scrollX}|${window.scrollY}`, undefined, { isolatedContext: false });
+      const sig = await this.#page.evaluate(() => {
+        if (window.__sbm === undefined) {
+          // patchright strips init scripts: install the counter here too (see #poll)
+          try {
+            window.__sbm = 0;
+            new MutationObserver(() => {
+              window.__sbm++;
+            }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+          } catch {}
+        }
+        return `${window.__sbm | 0}|${window.scrollX}|${window.scrollY}`;
+      }, undefined, { isolatedContext: false });
       const frameNo = this.#frameNo;
       const moved = sig !== this.#wdSig;
       this.#wdSig = sig;

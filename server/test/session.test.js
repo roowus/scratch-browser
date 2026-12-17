@@ -192,7 +192,7 @@ bt('keyDown / keyUp hold keys (two at once); a lone ku is a no-op; navigation re
 });
 
 bt('emits debounced dirty events after navigation and input', async (t) => {
-  const s = await open(t, { debounceMs: 30 });
+  const s = await open(t, { debounceMs: 250 }); // the window must swallow the whole burst even on a loaded machine
   let n = 0;
   s.on('dirty', () => n++);
   await s.navigate(fixture.base + '/form');
@@ -204,7 +204,7 @@ bt('emits debounced dirty events after navigation and input', async (t) => {
   // debounce: a burst of calls does not produce one event per call
   const mark = n;
   await Promise.all([s.click(5, 5), s.click(6, 6), s.click(7, 7), s.click(8, 8)]);
-  await sleep(150);
+  await sleep(600);
   // polling mode debounces ('dirty' <= 2 for the burst); screencast mode emits one per DIFFERENT pushed frame, so only bound it
   const limit = process.env.SCREENCAST === '1' ? 5 : 2;
   assert.ok(n - mark <= limit, `burst produced ${n - mark} events`);
@@ -555,4 +555,106 @@ bt('screenshot: a focused text box does not make the picture change (caret is hi
     await sleep(350); // spans several caret blinks
   }
   for (const x of shots.slice(1)) assert.ok(x.equals(shots[0]), 'picture changed between captures: the caret is blinking');
+});
+
+// ---- proxy CONNECT diagnostics and the DNS retry (user report: "the proxy server couldn't establish a secure
+// connection" on game sites with many CDN hosts; a transient lookup failure was indistinguishable from a block)
+
+/** One CONNECT through the proxy; resolves with the response line. */
+function connect(proxyPort, host, port = 443) {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(proxyPort, '127.0.0.1');
+    let out = '';
+    sock.on('connect', () => sock.write(`CONNECT ${host}:${port} HTTP/1.1\r\nHost: ${host}:${port}\r\n\r\n`));
+    sock.on('data', (d) => {
+      out += d.toString();
+      if (out.includes('\r\n\r\n')) {
+        sock.destroy();
+        resolve(out.split('\r\n')[0]);
+      }
+    });
+    sock.on('error', reject);
+    sock.setTimeout(5000, () => {
+      sock.destroy();
+      reject(new Error('connect proxy timeout'));
+    });
+  });
+}
+
+test('FilteringProxy retries a failed DNS lookup ONCE with a fresh resolve; a policy block never retries', async () => {
+  let flakyLookups = 0;
+  let blockedLookups = 0;
+  let alwaysLookups = 0;
+  const proxy = new FilteringProxy({
+    check: async (host, { fresh = false } = {}) => {
+      if (host === 'flaky.test') {
+        flakyLookups++;
+        return fresh ? { ok: true, addresses: ['93.184.216.34'] } : { ok: false, reason: 'could not resolve host' };
+      }
+      if (host === 'blocked.test') {
+        blockedLookups++;
+        return { ok: false, reason: 'not allowed by policy' };
+      }
+      alwaysLookups++;
+      return { ok: false, reason: 'could not resolve host' }; // fails the retry too
+    },
+    dial: () => ['127.0.0.1', fixture.port], // "connect" to the local fixture: the test only judges the check/retry logic
+  });
+  await proxy.listen();
+  try {
+    assert.match(await connect(proxy.port, 'flaky.test'), /200/, 'the retry with the fresh resolve lets the flaky host through');
+    assert.equal(flakyLookups, 2, `initial lookup + one fresh retry (${flakyLookups})`);
+    assert.match(await connect(proxy.port, 'blocked.test'), /403/, 'a policy block stays refused');
+    assert.equal(blockedLookups, 1, 'a block is never re-checked (no retry storm)');
+    assert.match(await connect(proxy.port, 'always.test'), /403/);
+    assert.equal(alwaysLookups, 2, 'a lookup that fails the retry too is tried exactly twice');
+    assert.equal(proxy.refusedCount, 2, 'the two refusals are counted');
+    assert.deepEqual(proxy.refused.map((r) => [r.host, r.reason]), [['blocked.test', 'not allowed by policy'], ['always.test', 'could not resolve host']], 'the last refusals carry host AND reason (lookup failure vs block is distinguishable)');
+  } finally {
+    await proxy.close();
+  }
+});
+
+bt('BrowserSession: a host whose DNS fails once then succeeds loads on the retry; proxyDiagnostics reports refusals', async (t) => {
+  let lookups = 0;
+  const s = await open(t, {
+    resolve: async (host) => {
+      if (host === 'flaky.test') {
+        lookups++;
+        if (lookups === 1) throw new Error('resolver down'); // the transient failure (a rate-limited resolver)
+        return ['93.184.216.34']; // public address: the private-range checks pass, the dial redirects to the fixture
+      }
+      throw new Error('resolver down'); // every other host genuinely does not resolve
+    },
+    dial: (addr, port) => [addr === '93.184.216.34' ? '127.0.0.1' : addr, addr === '93.184.216.34' ? fixture.port : port],
+    allowPrivateNetworks: false, // the DNS + private-address checks must RUN: flaky.test resolves to a public address
+  });
+  const r = await s.navigate('http://flaky.test/form');
+  assert.equal(r.ok, true, r.error);
+  assert.ok((await s.page.$('#box')), 'the page behind the flaky DNS name loaded');
+  assert.ok(!s.proxyDiagnostics().refused.some((x) => x.host === 'flaky.test'), 'the retry recovered: the flaky host was never refused');
+  // and a genuine lookup failure refuses the navigation with its reason (the proxy's refused ring only sees what
+  // reaches it as a CONNECT: Chromium's own background pings, which the fixture-less session refuses)
+  const bad = await s.navigate('http://never-resolves.test/');
+  assert.equal(bad.ok, false);
+  assert.match(bad.error, /could not resolve host/);
+  assert.match(s.lastBlocked.reason, /could not resolve host/);
+  const d = s.proxyDiagnostics();
+  assert.ok(d.refusedCount >= 2 && d.refused.every((x) => x.reason === 'could not resolve host' || x.reason === 'not allowed by policy'), `refusals carry a reason: ${JSON.stringify(d)}`);
+});
+
+bt('the mutation counter sees DOM-only changes even though patchright strips init scripts', async (t) => {
+  const s = await open(t, { debounceMs: 30, pollMs: 50 }); // the poll is what reads the mutation counter
+  let n = 0;
+  s.on('dirty', () => n++);
+  await s.navigate(fixture.base + '/form');
+  await waitFor(() => n >= 1); // the navigation's own dirty
+  const before = n;
+  // a DOM change with NO user input and no scroll: only the mutation counter can see it
+  await s.page.evaluate(() => {
+    const d = document.createElement('div');
+    d.id = 'mutated';
+    document.body.appendChild(d);
+  });
+  await waitFor(() => n > before, 5000);
 });

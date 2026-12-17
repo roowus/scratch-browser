@@ -696,6 +696,36 @@ describe('with a server', () => {
     assert.equal((await server.nextEvent((e) => e.type === 'u')).args.join(), c.args.join());
   });
 
+  test('small mode: EVERY bar button fires its action at its BTN coordinates (the bar is 1:1, the page is 2x)', async () => {
+    // the user report "button presses mis-register in small view": the bar lives in stage px in BOTH modes, but the
+    // button hit test must not be confused by the page being drawn at k = 2. Sweep every button.
+    await player.page.mouse.click(box.x + cx('back'), box.y + 24);
+    assert.deepEqual((await server.nextEvent((e) => e.type === 'b', 8000)).args, [], 'back');
+    await player.page.mouse.click(box.x + cx('fwd'), box.y + 24);
+    assert.deepEqual((await server.nextEvent((e) => e.type === 'f', 8000)).args, [], 'forward');
+    await player.page.mouse.click(box.x + cx('reload'), box.y + 24);
+    assert.deepEqual((await server.nextEvent((e) => e.type === 'r', 8000)).args, [], 'reload (the icon button)');
+    await player.page.mouse.click(box.x + cx('zout'), box.y + 24);
+    assert.deepEqual((await server.nextEvent((e) => e.type === 'z', 8000)).args, ['90'], 'zoom out (from 100)');
+    await player.page.mouse.click(box.x + cx('zin'), box.y + 24);
+    assert.deepEqual((await server.nextEvent((e) => e.type === 'z', 8000)).args, ['100'], 'zoom in (back to 100)');
+    await player.page.mouse.click(box.x + cx('type'), box.y + 24);
+    const input = player.page.locator('[class*=question] input, input[class*=question]').first();
+    await input.waitFor({ state: 'visible', timeout: 8000 });
+    await player.page.keyboard.press('Enter'); // close the prompt (empty)
+    await input.waitFor({ state: 'hidden', timeout: 5000 });
+    await player.page.mouse.click(box.x + cx('full'), box.y + 24); // the inactive segment switches
+    const x = await server.nextEvent((e) => e.type === 'x', 8000);
+    assert.deepEqual(x.args.slice(0, 2), ['960', '672'], 'Full switch');
+    await server.waitFor(() => server.acked >= server.seq && server.viewport.W === 960, 20000, 'full frame');
+    await sleep(400);
+    await player.page.mouse.click(box.x + cx('small'), box.y + 24); // and back to small for the tests below
+    const x2 = await server.nextEvent((e) => e.type === 'x' && e.args[0] === '480', 8000);
+    assert.ok(x2);
+    await server.waitFor(() => server.acked >= server.seq && server.viewport.W === 480, 20000, 'small frame');
+    await sleep(400);
+  });
+
   test('small mode: the switch shows Small as active, drag coordinates use k = 2, hover works', async () => {
     const stage = await readStage(player.canvas);
     save('bar-small.png', stage.png);
