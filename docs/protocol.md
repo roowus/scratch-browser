@@ -134,7 +134,11 @@ event := id "," type ( "," arg )*
 | `h` | `ver`,`W`,`H`,`K` | hello / (re)configure. First event after start. The project re-sends `h` every ~3 s until it has received a frame, and event ids restart at 1 when the green flag is clicked again, so the server must treat `h` as IDEMPOTENT: a repeated identical `h` while a frame is outstanding is ignored, and a new `h` after frames were already acked resets the event de-duplicator (`EventDeduper.reset()`), (re)sizes the viewport `W x H` and sends a full frame (`flags` bit0), numbering again from 1 (after `seq = 0` for a ring project). `ver` = 1. `K` = ring slots the project has (1..7; optional, missing = 1), see "Ring buffer" |
 | `a` | `seq` | cumulative ack: every frame up to `seq` is drawn. The server keeps at most K-1 frames unacked (see "Ring buffer") |
 | `n` | `url` | navigate to `url` (server normalises: adds `https://` if no scheme, or does a search for non-URL text) |
-| `c` | `x`,`y` | click at scene pixel (x,y) |
+| `c` | `x`,`y` | click at scene pixel (x,y). LEGACY: the project now sends `d` + `u` instead; the server still accepts `c` (= `d` then `u` at once) |
+| `d` | `x`,`y` | mouse button DOWN at scene pixel (x,y) of the page area (see "Mouse input") |
+| `m` | `x`,`y` | mouse MOVED to scene pixel (x,y); hovers, and drags while a button is down |
+| `u` | `x`,`y` | mouse button UP at scene pixel (x,y) |
+| `z` | `percent` | page zoom, Chrome-style: 25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500 (see "View: resolution and zoom") |
 | `s` | `x`,`y`,`dy` | scroll wheel at (x,y), `dy` pixels (positive = down) |
 | `k` | `key` | key press; `key` is a Scratch key name (`a`, `enter`, `backspace`, `up arrow`, `space`, ...) |
 | `t` | `text` | type this text into the focused element (from `ask`) |
@@ -145,6 +149,43 @@ event := id "," type ( "," arg )*
 
 Unknown event types are ignored (and logged). Malformed events must never crash the session.
 
+## Mouse input (v1.2)
+
+The project polls `mouse_down()` and the mouse position every frame (a hat like "when stage clicked" cannot see a drag), finds
+the press and release edges and sends:
+- `d,x,y` on press, `u,x,y` on release, and `m,x,y` whenever the position changed by >= 2 scene px since the last one sent (while
+  over the page area; also with no button down, so pages see hover). Rate limit: at most one `m` per ~60 ms; only the LAST position
+  matters (the rolling event list already coalesces). Do not send `m` while a big frame is being drawn.
+- A press or release on the chrome bar is handled by the project itself and is never sent. A press that started on the page and
+  moves out over the bar keeps being sent (clamped to y = 0) until release, so drags never lose their `u`.
+- Server: `d` -> mouse down, `m` -> mouse move (with the button state implied by the last d/u), `u` -> mouse up. Interpolate long jumps
+  with intermediate moves (`steps`) while a button is down so page drag handlers see continuous motion. Two `d` within ~400 ms and
+  ~4 px of each other use clickCount 2 (real double click). Safety: a `d` while a button is already down releases first; a button held
+  more than ~5 s without any `m`/`d`/`u` is released (a lost `u` must never leave it stuck); on resize, navigation or close, release.
+  After every mouse event the server marks the page dirty (hover and drag effects often change CSS only, not the DOM).
+- Coordinates are scene pixels of the page area; the server maps them to CSS px with `floor((s + 0.5) * r / Z)` (docs/view-model.md).
+
+## View: resolution and zoom (v1.2)
+
+Two independent controls, both implemented on the server with Emulation.setDeviceMetricsOverride (server/src/view.js,
+docs/view-model.md):
+- RESOLUTION (the project's Small/Full switch): the project asks for a scene size with `x,W,H`. Full = the size sent in `h`
+  (the "base", 960x672 at k=1). Small = W,H = base / 2 (480x336) and the project draws it 2x. The page LAYOUT stays the base layout:
+  Small is the same page at lower resolution, NOT a zoom (it used to resize the browser window to 480x336, giving a mobile layout).
+- ZOOM: `z,<percent>`. The layout viewport becomes base / Z CSS px (text reflows, responsive breakpoints change, like Chrome's
+  Ctrl+/Ctrl-) while the screenshot stays exactly the scene size. `h` resets zoom to 100.
+- Order and races: the server applies a view change atomically (see docs/view-model.md: generation counter, never trust a screenshot of
+  the wrong size, a same-size zoom change must not be mistaken for a stale capture). Any change of resolution or zoom produces a full frame
+  (flags bit0). Scroll deltas `s,x,y,dy` stay in scene px and are converted with scrollSceneToCss.
+- Project UI: Small/Full is a two-segment switch with the ACTIVE size filled (clicking the active segment does nothing), and a zoom
+  group `-` `<percent>` `+` (click the percent to reset to 100).
+
 ## Status (`☁ st`)
+
+LOADING SIGNAL (v1.2): while a navigation is in progress the status text STARTS WITH `loading ` (for example `loading https://x.org/...`).
+The project shows a progress bar on the bottom edge of the chrome bar (inside the 48 px bar, so page geometry does not change) and a
+moving "loading" indication in the URL field for as long as the status starts with `loading `, and clears it as soon as it does not.
+An optional percentage may follow as `loading 40% https://...`; the project fills the bar to that percentage if present, otherwise
+animates an indeterminate segment.
 
 Free text, <= 200 characters, shown by the project in its status bar: `"<title> - <url>"` or `"loading <url>..."`.
