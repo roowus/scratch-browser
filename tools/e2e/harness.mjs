@@ -87,7 +87,7 @@ export function makeScene(W, H) {
 }
 
 // ---------------------------------------------------------------------------------------------- upstream decoding
-const ARGC = { h: 5, a: 1, n: 1, c: 2, d: 2, m: 2, u: 2, z: 1, s: 3, k: 1, kd: 1, ku: 1, t: 1, b: 0, f: 0, r: 0, x: 3 }; // h: ver,W,H,K,zoom   x: W,H,last (an old project sends fewer)
+const ARGC = { h: 5, a: 1, n: 1, c: 2, d: 2, m: 2, u: 2, z: 1, v: 1, s: 3, k: 1, kd: 1, ku: 1, t: 1, b: 0, f: 0, r: 0, x: 3 }; // h: ver,W,H,K,zoom  v: mode  x: W,H,last (an old project sends fewer)
 /** Parse an `in` value (docs/protocol.md "Upstream events"): "id,type,arg...¦id,type..." */
 export function parseIn(value) {
   const out = [];

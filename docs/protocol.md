@@ -140,6 +140,7 @@ event := id "," type ( "," arg )*
 | `m` | `x`,`y` | mouse MOVED to scene pixel (x,y); hovers, and drags while a button is down |
 | `u` | `x`,`y` | mouse button UP at scene pixel (x,y) |
 | `z` | `percent` | page zoom, Chrome-style: 25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500 (see "View: resolution and zoom") |
+| `v` | `mode` | video mode (v1.4): 0 = normal, 1 = video (JPEG q70 + posterise, same scene size), 2 = video-low (half-res + posterise). Sent by the project when the user toggles. See "Video mode (v1.4)" |
 | `s` | `x`,`y`,`dy` | scroll wheel at (x,y), `dy` pixels (positive = down) |
 | `k` | `key` | key PRESS (down+up at once); `key` is a Scratch key name (`a`, `enter`, `backspace`, `up arrow`, `space`, ...). Only used when a held key cannot express the press (see "Key input") |
 | `kd` | `key` | key DOWN (held); games hold keys (Right + Space) |
@@ -197,6 +198,35 @@ leave a key stuck down; ids are one global sequence across `ev` and `evk`, and t
   mouse events (never behind a slow navigation).
 - `k` remains valid (= down+up at once) for callers that do not track releases.
 
+## Video mode (v1.4)
+
+Heavy content (video, a 3D `<canvas>`, big scrolly pages) makes the lossless path produce ~500k pen strokes per frame
+(the real player draws ~50k strokes/s, so a lossless video frame takes ~10 s). The stroke count, not the digit count, is
+the binding constraint. Video mode is a lossy capture tier that targets strokes: measured and argued in
+`docs/video-mode.md`. It changes NOTHING in the wire format — payloads are still digit frames (`ver` stays 1) — only how
+the server produces them.
+
+- `v,<mode>` (upstream) picks the tier:
+  - **0 = normal**: today's lossless PNG path (identity transform).
+  - **1 = video**: CDP JPEG q70 capture + posterise to 128 colours (4x8x4 levels) before diffing. The SAME scene size as
+    normal; ~17k strokes / ~208k digits per frame (~3 updates/s), text still readable.
+  - **2 = video-low**: half-resolution (base/2) JPEG q70 + posterise. ~12k strokes / ~150k digits (~4.3 updates/s);
+    blurry text. This is the ONLY tier that changes the scene size, and it does so through the EXISTING `x` path: the
+    project switches to the Small resolution (like the Small switch) and sends `x,480,336,last`; the server does NOT
+    have a second scaling path.
+- A mode change is a FULL-FRAME RESYNC (`flags` bit0): the receiver's canvas holds a picture made of the old mode's
+  pixels, so the new mode's diff is only valid against a picture encoded the same way. The server drains the send queue
+  and waits for the in-flight frames to be acked before capturing, so no pre-switch diff mixes with the post-switch
+  picture. The cost is one full redraw (~0.5-3 s); switches are hysteresis-bounded (below) so a page cannot flap.
+- The project UI is a **Video** toggle button (label shows the current mode: `Normal` / `Video` / `Low`; the pill is
+  filled dark while a lossy tier is on). One tap cycles normal -> video -> video-low -> normal and sends `v,<mode>`.
+- **Auto** (server option, off by default): switch video ON after 3 consecutive frames whose stroke count exceeds ~60k,
+  OFF after 10 s of frames under ~10k strokes (hysteresis). The estimate is free (the run count of the diff just
+  computed). A manual `v` disables auto for the session. When auto switches, the server sends the project a status hint
+  with the `st` convention (see "Status"), so the user sees why the picture softened.
+- The server remembers the mode per project; a project restart (a restarted `h`) resets it to normal (the project's
+  onflag resets its toggle too).
+
 ## Status (`☁ st`)
 
 LOADING SIGNAL (v1.2): while a navigation is in progress the status text STARTS WITH `loading ` (for example `loading https://x.org/...`).
@@ -206,3 +236,8 @@ An optional percentage may follow as `loading 40% https://...`; the project fill
 animates an indeterminate segment.
 
 Free text, <= 200 characters, shown by the project in its status bar: `"<title> - <url>"` or `"loading <url>..."`.
+
+VIDEO-MODE HINT (v1.4): when the AUTO video-mode policy switches a tier on or off by itself (not a user toggle, which
+the project already knows about), the server prefixes the status with `"video mode on - "` or `"video mode off - "` so
+the user sees why the picture softened or sharpened. The project only special-cases the `"loading "` prefix; the hint is
+plain text in the URL field and is replaced by the next page status.

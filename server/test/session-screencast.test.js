@@ -208,3 +208,32 @@ bt('screencast: close() releases waiters and stops everything', async (t) => {
   await assert.rejects(s.screenshot(), /not running/);
   assert.equal(await s.latestFrame(), null);
 });
+
+// Video mode (docs/video-mode.md): the capture wire format is 'jpeg' for BOTH the screencast and captureScreenshot.
+bt('captureFormat jpeg: the screencast streams JPEG frames (size-checked and used) and screenshot() still returns the exact RGB size', async (t) => {
+  const s = await open(t, { pollMs: 0, captureFormat: 'jpeg', jpegQuality: 70 });
+  await s.navigate(url('/counter'));
+  await sleep(600);
+  const shot = await s.screenshot();
+  assert.deepEqual([shot.W, shot.H], [320, 240]);
+  assert.equal(shot.rgb.length, 320 * 240 * 3);
+  assert.ok(s.frameCount > 0, 'JPEG screencast frames were accepted (jpegSize parsed them)');
+  assert.equal(s.scStats.fallbacks, 0, 'no fallback: the JPEG frames were used, not dropped as the wrong size');
+});
+
+bt('setCaptureFormat switches the wire format (restarting the stream) and is a no-op when unchanged', async (t) => {
+  const s = await open(t, { pollMs: 0 });
+  await s.navigate(url('/counter'));
+  await sleep(400);
+  assert.deepEqual(s.captureFormat, { format: 'png', quality: 70 });
+  assert.equal(await s.setCaptureFormat('jpeg', 70), true, 'png -> jpeg is a change');
+  assert.deepEqual(s.captureFormat, { format: 'jpeg', quality: 70 });
+  await sleep(500);
+  const shot = await s.screenshot();
+  assert.deepEqual([shot.W, shot.H], [320, 240]);
+  assert.ok(s.frameCount > 0 && s.scStats.fallbacks === 0, 'the restarted stream delivers usable frames');
+  assert.equal(await s.setCaptureFormat('jpeg', 70), false, 'same format/quality: no change, no restart');
+  assert.equal(await s.setCaptureFormat('png'), true, 'back to png');
+  await sleep(400);
+  assert.deepEqual([(await s.screenshot()).W, s.H], [320, 240]);
+});

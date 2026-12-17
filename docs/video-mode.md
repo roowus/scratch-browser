@@ -1,5 +1,15 @@
 # Video mode: a lossy capture tier for heavy pages
 
+> **IMPLEMENTED (protocol v1.4).** Shipped as: `server/src/qm.js` (`posterise`, `captureFormatFor`),
+> `server/src/session.js` (`captureFormat`/`jpegQuality` for BOTH the screencast and captureScreenshot paths;
+> `setCaptureFormat()` restarts the stream), `server/src/live.js` (a `frameTransform` hook applied before the diff,
+> `sent` stores the TRANSFORMED picture, a `v,<mode>` event that forces a drained full resync, the auto policy), the
+> project's **Video** toggle button (`scratch/browser/main.gs`), and docs/protocol.md "Video mode (v1.4)".
+> Differences from the patch outline below: (1) the half-res scene size is driven by the PROJECT through the existing
+> `x` path (like the Small switch) — the server has no second scaling path; (2) mode 1 ("video") keeps the current scene
+> size and only changes the capture format + transform; (3) auto is a server option (`videoAuto`, off by default) and a
+> manual `v` disables it; the auto hint rides the existing `st` status prefix. The measured numbers below are unchanged.
+
 The user reports buffering/stutter on video and 3D-heavy pages. Root cause, measured: on
 content that changes every pixel (a 30 fps `<canvas>` "video", a busy 3D scene), today's
 lossless path produces ~500,000 pen strokes per frame. The real player draws ~50,000 pen
@@ -138,7 +148,7 @@ Both, with the manual toggle overriding:
 - Diff/encode: unchanged (`diffToRuns` + `encodeFrames`); at half-res, W/H are 480x336 and the
   PROJECT maps rects x2 (coordinate and pen size), signalled by the mode variable.
 
-### Patch outline (NOT applied; session.js / live.js are owned elsewhere)
+### Patch outline (APPLIED — see the note at the top of this file for what changed from this outline)
 
 1. `server/src/session.js`: add `captureFormat: 'png' | {jpeg: quality}` (default 'png').
    `#realShot` passes it to `Page.captureScreenshot`; `#startScreencast` passes

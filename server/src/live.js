@@ -18,10 +18,17 @@ import { BrowserSession } from './session.js';
 import { diffToRuns, fullFrameRuns } from './diff.js';
 import { encodeFrames, MAX_PAYLOAD_DIGITS } from './codec.js';
 import { EventDeduper, parseUpstream } from './events.js';
+import { captureFormatFor, posterise, VIDEO_MODE } from './qm.js';
 
 const noop = () => {};
 const SETTLE_MIN_DELTA = 62; // per channel, 0..255
 const MAX_RING = 6; // cloud variables are limited to 10 per project: f0..f{K-1} + seq + ev + evk + st (v1.3 added evk)
+// Auto video-mode policy (docs/video-mode.md "When it activates"). Hysteresis: on after HIGH_STREAK consecutive frames above
+// HIGH strokes, off after LOW_HOLD_MS of frames under LOW strokes. The estimate is free: the run count of the diff just computed.
+const VIDEO_HIGH_STROKES = 60_000;
+const VIDEO_LOW_STROKES = 10_000;
+const VIDEO_HIGH_STREAK = 3;
+const VIDEO_LOW_HOLD_MS = 10_000;
 
 export class LiveSession {
   /**
@@ -55,6 +62,22 @@ export class LiveSession {
     this.maxWindow = Math.max(1, opts.maxWindow ?? MAX_RING); // cap on unacked frames, whatever the project's ring (1 = no pipelining)
     this.maxDigits = opts.maxPayloadDigits ?? MAX_PAYLOAD_DIGITS; // per-frame payload budget (one scroll fits ONE frame at 3M)
     this.frameGroups = opts.frameGroups ?? false; // PROPOSAL (docs/high-motion.md): mark the last payload of an update so the project can defer drawing until it (atomic updates even when a batch splits)
+    // Video mode (docs/video-mode.md, docs/protocol.md "Video mode (v1.4)"): the `v,<mode>` upstream event picks a lossy
+    // capture tier (JPEG + posterise). `frameTransform` is applied to the captured RGB BEFORE the diff, and `sent` stores the
+    // TRANSFORMED picture (the project draws the transformed pixels, so the diff must be against what it drew). `videoAuto`
+    // switches video on/off by itself on heavy/light content (manual `v` overrides it for the session).
+    this.videoMode = VIDEO_MODE.NORMAL;
+    this.frameTransform = opts.frameTransform ?? null; // (rgb, W, H) => rgb; default identity
+    this.videoAuto = opts.videoAuto ?? false;
+    this.videoHighStrokes = opts.videoHighStrokes ?? VIDEO_HIGH_STROKES;
+    this.videoLowStrokes = opts.videoLowStrokes ?? VIDEO_LOW_STROKES;
+    this.videoLowHoldMs = opts.videoLowHoldMs ?? VIDEO_LOW_HOLD_MS;
+    this.videoManual = false; // the user picked a mode with `v`: auto stops acting for the rest of the session
+    this.highStreak = 0; // consecutive frames above the high threshold (auto on)
+    this.lowSince = 0; // timer() when frames first dropped below the low threshold (auto off)
+    this.lastStatus = ''; // the session's last status text (for the auto "video mode on - ..." hint)
+    this.drainFirst = false; // a mode switch waits for in-flight frames to be acked before capturing (no pre/post-switch mixing)
+    this.drainTimer = null;
     this.K = 1; // ring slots the project has (its `h` event says; a project that does not say has only f0)
     this.seq = 0; // last frame number written
     this.acked = 0; // highest cumulative ack (the project drew every frame up to here)
@@ -131,7 +154,7 @@ export class LiveSession {
       if (restarted && ev.type === 'h') ev.restarted = true; // ids went back to 1: this hello is a project restart, not a keep-alive
       if (ev.type === 'a') this.#onAck(Number(ev.args[0])); // never queue acks behind slow page actions
       else if ((ev.type === 'd' || ev.type === 'm' || ev.type === 'u' || ev.type === 'kd' || ev.type === 'ku') && this.started) this.#enqueueMouse(ev);
-      else if ((ev.type === 'x' || ev.type === 'z') && this.started) this.resizeChain = this.resizeChain.then(() => this.#handle(ev)).catch((e) => this.log('event error', ev.type, e?.message)); // not behind a navigation
+      else if ((ev.type === 'x' || ev.type === 'z' || ev.type === 'v') && this.started) this.resizeChain = this.resizeChain.then(() => this.#handle(ev)).catch((e) => this.log('event error', ev.type, e?.message)); // not behind a navigation; v is ordered with x/z so a mode + size change resyncs once
       else this.chain = this.chain.then(() => this.#handle(ev)).catch((e) => this.log('event error', ev.type, e?.message));
     }
   }
@@ -167,6 +190,12 @@ export class LiveSession {
     clearTimeout(this.ackTimer);
     this.ackTimer = null;
     if (this.inFlight) this.#armAckTimer(); // progress: give the rest a fresh timeout
+    // a mode switch waited for the in-flight frames to be acked: now nothing pre-switch is left, capture the resync frame
+    if (this.drainFirst && this.inFlight === 0) {
+      this.drainFirst = false;
+      clearTimeout(this.drainTimer);
+      this.drainTimer = null;
+    }
     this.#pump();
   }
 
@@ -182,6 +211,9 @@ export class LiveSession {
       this.#clearSettle();
       this.forceFull = true;
       this.needCapture = true;
+      this.drainFirst = false; // an in-flight mode switch was waiting on these frames; give up and capture now
+      clearTimeout(this.drainTimer);
+      this.drainTimer = null;
       this.#pump();
     }, this.ackTimeoutMs);
   }
@@ -209,6 +241,11 @@ export class LiveSession {
         if (!(pct > 0) || pct === this.zoom) return;
         return this.#resize(this.W, this.H, true, { zoom: pct });
       }
+      case 'v':
+        // Video mode (docs/protocol.md "Video mode (v1.4)"): the user picked a lossy capture tier. A manual choice turns the
+        // auto policy off for the rest of the session. The scene SIZE for the half-res tier is the project's job (it reuses the
+        // `x` path, exactly like the Small switch); `v` only changes the capture format + transform and forces a full resync.
+        return this.#setVideoMode(Number(a[0]), { manual: true });
       case 'x': {
         // `x,W,H`: the SCENE size (what the project draws). Full = the base from `h`, Small = base / 2: same layout, fewer pixels.
         const W = Number(a[0]);
@@ -280,6 +317,14 @@ export class LiveSession {
       this.#clearSettle();
       clearTimeout(this.ackTimer);
       this.ackTimer = null;
+      // A restart goes back to normal video mode (the project's onflag resets its toggle too); the resize below sends the
+      // full frame, so no separate resync is needed.
+      if (this.videoMode !== VIDEO_MODE.NORMAL) {
+        this.videoMode = VIDEO_MODE.NORMAL;
+        this.videoManual = false;
+        this.frameTransform = null;
+        void this.#applyCaptureFormat();
+      }
       this.#seqRestart(K);
     } else if (!this.started && this.resetSeq) {
       this.resetSeq = false;
@@ -343,7 +388,10 @@ export class LiveSession {
         this.needCapture = true;
         this.#pump();
       });
-      this.session.on('status', (s) => this.#status(s));
+      this.session.on('status', (s) => {
+        this.lastStatus = s;
+        this.#status(s);
+      });
       // Policy closes (idle, lifetime) end the whole connection; a crash only ends the browser session.
       const session = this.session;
       session.on('close', (reason) => {
@@ -354,6 +402,7 @@ export class LiveSession {
       });
       this.viewGen++;
       await this.session.start({ W, H });
+      await this.#applyCaptureFormat(); // a fresh (or recreated) session starts at png: restore the active video mode's format
       this.viewGen++;
       this.W = this.session.W || W;
       this.H = this.session.H || H;
@@ -387,6 +436,90 @@ export class LiveSession {
     if (!this.closed) this.conn.send([['☁ st', String(text).slice(0, 200)]]);
   }
 
+  // ------------------------------------------------------------------ video mode (docs/video-mode.md)
+
+  /** Push the current video mode's capture format + frame transform onto the session. */
+  async #applyCaptureFormat() {
+    const spec = captureFormatFor(this.videoMode);
+    this.frameTransform = spec.posterise ? (rgb, W, H) => posterise(rgb, W, H, spec.levels) : null;
+    if (typeof this.session?.setCaptureFormat === 'function') await this.session.setCaptureFormat(spec.format, spec.quality);
+  }
+
+  /**
+   * Switch the video tier (`v,<mode>` or the auto policy). A mode change replaces `sent` wholesale, so it forces a full
+   * FLAG_CLEAR resync with the send queue drained (see #resync). `manual` (a `v` from the project) turns the auto policy
+   * off for the rest of the session. The scene SIZE is NOT changed here: the half-res tier's size change is the project's
+   * `x` request (the same path the Small switch uses), so there is no second scaling path.
+   */
+  async #setVideoMode(mode, { manual = false, reason = '' } = {}) {
+    const spec = captureFormatFor(mode);
+    if (manual) this.videoManual = true;
+    if (spec.mode === this.videoMode) return; // idempotent (a repeated v / a manual v at the current mode)
+    this.videoMode = spec.mode;
+    this.highStreak = 0;
+    this.lowSince = 0;
+    await this.#applyCaptureFormat();
+    this.#resync();
+    this.log(`video mode -> ${spec.name}${reason ? ` (${reason})` : ''}`);
+    if (reason === 'auto') this.#status(`video mode ${spec.mode === VIDEO_MODE.NORMAL ? 'off' : 'on'} - ${this.lastStatus}`);
+  }
+
+  /**
+   * Force a full-frame resync: the project's canvas holds a picture made of the OLD mode's pixels, so the new mode's diff
+   * is only valid against a picture encoded the same way. Drop what is queued, and (when frames are in flight) wait for them
+   * to be acked before capturing, so no pre-switch diff mixes with the post-switch picture. Bounded by ackTimeoutMs so a lost
+   * ack cannot wedge the session.
+   */
+  #resync() {
+    this.forceFull = true;
+    this.#dropQueue();
+    this.#clearSettle();
+    this.needCapture = true;
+    if (this.inFlight > 0) {
+      this.drainFirst = true;
+      clearTimeout(this.drainTimer);
+      this.drainTimer = setTimeout(() => {
+        this.drainTimer = null;
+        if (!this.drainFirst) return;
+        this.drainFirst = false;
+        this.acked = this.seq; // give up on the frames in flight: the full frame replaces all of it
+        this.#pump();
+      }, this.ackTimeoutMs);
+      this.drainTimer.unref?.();
+    } else {
+      this.drainFirst = false;
+      this.#pump();
+    }
+  }
+
+  /**
+   * Auto policy (docs/video-mode.md "When it activates", off by default, a manual `v` overrides it): switch video ON after
+   * VIDEO_HIGH_STREAK consecutive frames above `videoHighStrokes` strokes, OFF after `videoLowHoldMs` of frames under
+   * `videoLowStrokes`. `strokes` is the run count of the diff just computed — free, no extra work.
+   */
+  #videoAutoTick(strokes) {
+    if (!this.videoAuto || this.videoManual || !this.started) return;
+    const now = Date.now();
+    if (this.videoMode === VIDEO_MODE.NORMAL) {
+      if (strokes > this.videoHighStrokes) {
+        if (++this.highStreak >= VIDEO_HIGH_STREAK) {
+          this.highStreak = 0;
+          this.#setVideoMode(VIDEO_MODE.VIDEO, { reason: 'auto' }).catch((e) => this.log('auto video switch failed', e?.message));
+        }
+      } else {
+        this.highStreak = 0;
+      }
+    } else if (strokes < this.videoLowStrokes) {
+      if (!this.lowSince) this.lowSince = now;
+      else if (now - this.lowSince >= this.videoLowHoldMs) {
+        this.lowSince = 0;
+        this.#setVideoMode(VIDEO_MODE.NORMAL, { reason: 'auto' }).catch((e) => this.log('auto video switch failed', e?.message));
+      }
+    } else {
+      this.lowSince = 0;
+    }
+  }
+
   // ------------------------------------------------------------------ downstream frames
 
   #pump() {
@@ -398,7 +531,7 @@ export class LiveSession {
     //    window has room, so the result can go out the moment it is ready: a diff captured while the window is full would sit in
     //    `queue` until the next ack and be that much staler than a capture started at the ack (measured: same frame rate, higher
     //    latency). With a one-frame window (old project) this is exactly "capture after the ack".
-    if (this.needCapture && !this.capturing && (this.#hasRoom() || this.speculate)) return void this.#capture(); // real changes always pre-empt the settle pass
+    if (this.needCapture && !this.capturing && !this.drainFirst && (this.#hasRoom() || this.speculate)) return void this.#capture(); // real changes always pre-empt the settle pass; drainFirst holds a mode-switch capture until in-flight frames are acked
     if (this.capturing) return;
     // 3. idle: the settle pass
     while (this.refineQueue.length && this.#hasRoom()) this.#sendNext(this.refineQueue.shift(), false);
@@ -541,8 +674,11 @@ export class LiveSession {
         return;
       }
       this.sizeMismatches = 0;
-      const full = this.forceFull || !this.sent || this.sent.length !== shot.rgb.length;
-      const runs = full ? fullFrameRuns(shot.rgb, this.W, this.H) : diffToRuns(this.sent, shot.rgb, this.W, this.H);
+      // Video mode: transform the captured RGB BEFORE diffing and store the TRANSFORMED picture in `sent` (the project draws
+      // the transformed pixels, so the diff must be against what it drew). Identity when no mode is active.
+      const pic = this.frameTransform ? this.frameTransform(shot.rgb, this.W, this.H) : shot.rgb;
+      const full = this.forceFull || !this.sent || this.sent.length !== pic.length;
+      const runs = full ? fullFrameRuns(pic, this.W, this.H) : diffToRuns(this.sent, pic, this.W, this.H);
       if (full || runs.length) {
         const payloads = encodeFrames({ W: this.W, H: this.H, runs, clear: full, maxDigits: this.maxDigits, endOfBatch: this.frameGroups });
         this.queue.push(...payloads); // `queue` was empty: a capture only starts when nothing is waiting
@@ -551,15 +687,16 @@ export class LiveSession {
           this.fullQueued = payloads.length;
         }
         const prevPicture = this.sent;
-        this.sent = shot.rgb;
+        this.sent = pic;
         this.forceFull = false;
         this.refineQueue = []; // anything unsent was drawn from the previous picture: stale now
         clearTimeout(this.settleTimer);
         this.settleTimer = null;
-        this.#markTouched(runs, full, prevPicture, shot.rgb);
+        this.#markTouched(runs, full, prevPicture, pic);
         this.settlePasses = 0;
         this.log(`capture: ${full ? 'full' : 'diff'} ${runs.length} runs -> ${payloads.length} frame(s)`);
       }
+      this.#videoAutoTick(runs.length); // the run count IS the stroke estimate: free, no extra work (docs/video-mode.md)
     } catch (e) {
       this.log('capture failed', e?.message);
       // Nothing else would ask again (a lost screenshot changes no DOM): retry, backing off so a dead page cannot spin.
@@ -591,6 +728,8 @@ export class LiveSession {
     clearTimeout(this.ackTimer);
     this.ackTimer = null;
     clearTimeout(this.settleTimer);
+    clearTimeout(this.drainTimer);
+    this.drainTimer = null;
     for (const t of this.laterTimers) clearTimeout(t);
     this.session?.close('connection closed').catch?.(noop);
     this.conn.close?.();

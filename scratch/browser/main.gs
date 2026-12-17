@@ -59,9 +59,9 @@ proc tunables {
 # ------------------------------------------------------------------------------------------------------
 
 # Buttons in the bar (UI px): ONE source of truth for drawing (draw_button) and hit testing (bar_click). Index = button id.
-# The URL field is 4; 9 and 10 are the two segments of the Small | Full switch (drawn together by draw_switch).
-# There are no scroll buttons: the user scrolls with the arrow keys / page up / page down (s events), so the bar has room.
-# Hit area of a button: its x range [btn_x, btn_x + btn_w) and the WHOLE bar height (y < BAR); gaps between buttons hit nothing.
+# The URL field is 4; 9 and 10 are the two segments of the Small | Full switch (drawn together by draw_switch); 11 is the
+# Video toggle (docs/video-mode.md). There are no scroll buttons: the user scrolls with the arrow keys / page up / page down
+# (s events). Hit area of a button: its x range [btn_x, btn_x + btn_w) and the WHOLE bar height (y < BAR); gaps hit nothing.
 %define B_BACK 1
 %define B_FWD 2
 %define B_RELOAD 3
@@ -72,9 +72,10 @@ proc tunables {
 %define B_ZIN 8
 %define B_SMALL 9
 %define B_FULL 10
-list btn_x = [6, 42, 78, 116, 640, 704, 739, 798, 842, 898];
-list btn_w = [32, 32, 32, 516, 56, 32, 56, 32, 56, 56];
-list btn_label = ["<", ">", "", "", "Type", "-", "", "+", "Small", "Full"];
+%define B_VIDEO 11
+list btn_x = [6, 42, 78, 116, 568, 632, 667, 726, 770, 826, 890];
+list btn_w = [32, 32, 32, 444, 56, 32, 56, 32, 56, 56, 64];
+list btn_label = ["<", ">", "", "", "Type", "-", "", "+", "Small", "Full", "Normal"];
 list zoom_lv = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];   # Chrome's zoom levels
 var ZOOM_100 = 8;           # index of 100 in zoom_lv
 var BTN_Y = 8;
@@ -125,6 +126,8 @@ var zoom_i = 8;             # index into zoom_lv; the project starts at 100 (the
 var zoom_pct = 100;
 var zoom_dirty = 0;         # set by the click thread, the render loop repaints the readout
 var sw_dirty = 0;           # same for the Small | Full switch
+var video_mode = 0;         # video mode (docs/video-mode.md): 0 = normal, 1 = video (JPEG + posterise), 2 = video-low (half-res)
+var v_dirty = 0;            # set by the click thread, the render loop repaints the Video button
 # mouse polling (mouse_poll)
 var m_down = 0;             # mouse_down() at the previous poll
 var m_page = 0;             # 1 while the current press started on the page: its d/m/u are sent, wherever the pointer goes
@@ -296,6 +299,23 @@ proc draw_button i {
             }
         }
         text btn_x[$i] + 12, BTN_Y + 8, lab, 1, floor((btn_w[$i] - 24) / 8), 0;
+    } elif $i == B_VIDEO {
+        # Video toggle (docs/video-mode.md): the label shows the current mode; the pill is filled dark (like the active
+        # switch segment) while a lossy tier is on. One tap cycles normal -> video -> video-low -> normal (see video_toggle).
+        local lit = 0;
+        if video_mode == 1 {
+            lab = "Video";
+            fillc = C_ACTIVE;
+            lit = 1;
+        } elif video_mode == 2 {
+            lab = "Low";
+            fillc = C_ACTIVE;
+            lit = 1;
+        } else {
+            lab = "Normal";
+        }
+        fill btn_x[$i], BTN_Y, btn_w[$i], BTN_H, fillc;
+        text btn_x[$i] + (btn_w[$i] - length lab * 8) / 2, BTN_Y + 8, lab, 1, 20, lit;
     } else {
         fill btn_x[$i], BTN_Y, btn_w[$i], BTN_H, fillc;
         if $i == B_ZPCT {
@@ -532,6 +552,8 @@ onflag {
     zoom_pct = 100;
     zoom_dirty = 0;
     sw_dirty = 0;
+    video_mode = 0;         # a restart goes back to normal mode (the server resets its own video mode on a restarted `h`)
+    v_dirty = 0;
     m_down = 0;
     m_page = 0;
     m_sx = -1000;
@@ -644,6 +666,10 @@ onflag {
                 if sw_dirty == 1 {
                     sw_dirty = 0;
                     draw_button B_SMALL;
+                }
+                if v_dirty == 1 {
+                    v_dirty = 0;
+                    draw_button B_VIDEO;
                 }
             }
         }
@@ -835,6 +861,37 @@ proc bar_click ux {
             send_event "x," & scene_w & "," & scene_h & "," & last;
         }
     }
+    if hit == B_VIDEO {
+        video_toggle;
+    }
+}
+
+# Video mode toggle (docs/video-mode.md, protocol v1.4): one tap cycles normal -> video -> video-low -> normal and sends
+# `v,<mode>`. mode 1 (video) keeps the CURRENT scene size (only the capture changes). mode 2 (video-low) draws a
+# HALF-RESOLUTION scene, which is exactly the Small resolution: it reuses the existing `x` path (set_scene + `x`), so
+# there is no second scaling path on the server. Leaving video-low restores Full. The mode is sent FIRST, then the size,
+# so the server updates its capture format before it resyncs the full frame at the new size.
+proc video_toggle {
+    if video_mode == 0 {
+        video_mode = 1;         # normal -> video: SAME scene size, just JPEG + posterise
+        send_event "v,1";
+    } elif video_mode == 1 {
+        video_mode = 2;         # video -> video-low: switch to the Small (half-res) scene
+        send_event "v,2";
+        if scene_w != SMALL_W {
+            set_scene SMALL_W;
+            send_event "x," & scene_w & "," & scene_h & "," & last;
+        }
+    } else {
+        video_mode = 0;         # video-low -> normal: back to Full resolution
+        send_event "v,0";
+        if scene_w != FULL_W {
+            set_scene FULL_W;
+            send_event "x," & scene_w & "," & scene_h & "," & last;
+        }
+    }
+    sw_dirty = 1;               # the Small | Full switch reflects the scene we just asked for
+    v_dirty = 1;
 }
 
 # Page clicks are normally sent by mouse_poll (d + u); this hat only notes them for the case the poll missed them.

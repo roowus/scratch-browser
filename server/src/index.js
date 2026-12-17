@@ -8,6 +8,7 @@
 //        SCREENCAST=1 (push-based capture: Chromium streams lossless frames instead of 50 ms polling + screenshots, see docs/capture-and-compression.md),
 //        SCREENCAST_MIN_MS (default 0; with SCREENCAST=1 take frames at most this often, 33 = 30 per second; caps the CPU an endless animation costs),
 //        WS_DEFLATE=1 (permessage-deflate towards the browser, 3.4x fewer bytes for pixel frames; level 1, 1 KB window, at most 2 compressions at a time),
+//        VIDEO_AUTO (default ON; =0 disables): switch video mode on/off by itself on heavy/light content; the user's Video toggle always works, see docs/video-mode.md),
 //        ALLOW_PRIVATE=1 (dev only: lets the browser reach localhost / private networks)
 //
 // The same port serves the player page over HTTP, so you can just open http://<host>:<port>/ and it connects back to
@@ -38,6 +39,9 @@ const screencast = process.env.SCREENCAST === '1';
 const screencastMinFrameMs = Number(process.env.SCREENCAST_MIN_MS ?? 0);
 const perMessageDeflate = process.env.WS_DEFLATE === '1';
 const settleMs = Number(process.env.SETTLE_MS ?? 600); // 0 disables the idle "settle pass" that removes faint burn-in
+// Video mode (docs/video-mode.md): the user's toggle is always available; VIDEO_AUTO=1 additionally switches video on/off
+// by itself on heavy/light content (off by default, see the auto policy in server/src/live.js).
+const videoAuto = process.env.VIDEO_AUTO !== '0'; // ON by default: sharp text while reading, video mode by itself on heavy content (VIDEO_AUTO=0 disables)
 const playerFile = process.env.PLAYER_FILE ?? fileURLToPath(new URL('../../player/browser.html', import.meta.url));
 const benchFile = process.env.BENCH_FILE ?? fileURLToPath(new URL('../../player/bench.html', import.meta.url));
 // Optional browser-audio side channel (docs/audio-impl.md): OFF by default, AUDIO=1 to enable.
@@ -69,6 +73,7 @@ const server = await startCloudServer({
     const live = new LiveSession(conn, {
       startUrl,
       settleMs,
+      videoAuto,
       ...(audio ? { makeSession: audioCaptureMakeSession(BrowserSession, audio.hub, id, log) } : {}),
       sessionOptions: { allowPrivateNetworks, screencast, screencastMinFrameMs },
       log,
@@ -82,6 +87,7 @@ const server = await startCloudServer({
 console.log(`scratch-browser server listening on ${host}:${server.port}  (max ${maxSessions} sessions, start page ${startUrl})`);
 console.log(`  capture: ${screencast ? 'screencast (pushed frames)' : 'polling + screenshots'}, websocket compression: ${perMessageDeflate ? 'on' : 'off'}`);
 if (audio) console.log(`  audio side channel: ws://${host}:${audio.port}/audio (AUDIO=1, docs/audio-impl.md)`);
+if (videoAuto) console.log('  video mode: AUTO on (switches to JPEG+posterise on heavy content; the Video button always works, docs/video-mode.md)');
 console.log(`  player page:  http://${host === '0.0.0.0' ? '<this-machine>' : host}:${server.port}/`);
 console.log(`  pen speed test (measures YOUR browser's GPU, no WebSocket needed):  http://${host === '0.0.0.0' ? '<this-machine>' : host}:${server.port}/bench`);
 if (host === '127.0.0.1' || host === 'localhost') {

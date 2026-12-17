@@ -11,17 +11,25 @@ the page area starts at y = 48. The layout lives in ONE place, the lists `btn_x`
 | 1 | `<` back | 6 | 32 | `b` |
 | 2 | `>` forward | 42 | 32 | `f` |
 | 3 | reload icon | 78 | 32 | `r` |
-| 4 | URL / status field | 116 | 516 | opens the `ask` prompt, then `n,<text>`; shows `st` (61 chars) |
-| 5 | `Type` | 640 | 56 | `ask`, then `t,<text>` |
-| 6 | `-` zoom out | 704 | 32 | next lower level, `z,<percent>` (nothing at 25) |
-| 7 | `<percent>%` readout | 739 | 56 | reset to 100 (`z,100`; nothing when already 100) |
-| 8 | `+` zoom in | 798 | 32 | next higher level, `z,<percent>` (nothing at 500) |
-| 9 | `Small` segment | 842 | 56 | switch to Small (`x,480,336,last`); nothing if Small is active |
-| 10 | `Full` segment | 898 | 56 | switch to Full (`x,960,672,last`); nothing if Full is active |
+| 4 | URL / status field | 116 | 444 | opens the `ask` prompt, then `n,<text>`; shows `st` (52 chars) |
+| 5 | `Type` | 568 | 56 | `ask`, then `t,<text>` |
+| 6 | `-` zoom out | 632 | 32 | next lower level, `z,<percent>` (nothing at 25) |
+| 7 | `<percent>%` readout | 667 | 56 | reset to 100 (`z,100`; nothing when already 100) |
+| 8 | `+` zoom in | 726 | 32 | next higher level, `z,<percent>` (nothing at 500) |
+| 9 | `Small` segment | 770 | 56 | switch to Small (`x,480,336,last`); nothing if Small is active |
+| 10 | `Full` segment | 826 | 56 | switch to Full (`x,960,672,last`); nothing if Full is active |
+| 11 | `Normal`/`Video`/`Low` | 890 | 64 | video toggle: cycle normal -> video -> video-low -> normal, `v,<mode>` (see below) |
 
 There are no scroll buttons: the user scrolls with the arrow keys and page up / page down (which send `s` events), so the URL
 field got the room. The reload button shows a drawn icon (a circular arrow: a 270-degree arc of radius 8 around the button
 centre with an arrowhead, 2 px pen strokes, `draw_reload`), not the letter "R".
+
+Video toggle (`video_toggle`, docs/video-mode.md, protocol v1.4): a single button whose label is the CURRENT mode
+(`Normal` / `Video` / `Low`); the pill is filled dark (like the active switch segment, light text) while a lossy tier is
+on. One tap cycles normal -> video -> video-low -> normal. It sends `v,<mode>`: video (1) keeps the CURRENT scene size
+(only the capture changes), video-low (2) switches to the Small (half-resolution) resolution through the EXISTING `x`
+path, and normal (0) restores Full. The mode is sent FIRST, then the `x`, so the server updates its capture format
+before it resyncs. The button repaints via `v_dirty`, the Small | Full switch via `sw_dirty`.
 
 Hit area of a button: its x range `[x, x + w)` and the whole bar height (`y < 48`). The gaps between buttons (and x < 6, x >= 954)
 hit nothing. All buttons are >= 32 px wide. Zoom levels: 25 33 50 67 75 80 90 100 110 125 150 175 200 250 300 400 500 (list

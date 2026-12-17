@@ -58,6 +58,9 @@ export const EVENT_TYPES = {
   ],
   // page zoom in percent (Chrome presets 25..500); the server snaps to the view model's limits
   z: [{ name: 'percent', kind: INT, min: 25, max: 500 }],
+  // video mode (v1.4): the user picked a lossy capture tier. 0 = normal, 1 = video (JPEG + posterise, same scene size),
+  // 2 = video-low (half-res + posterise; the project also sends `x` for the smaller scene). See docs/video-mode.md.
+  v: [{ name: 'mode', kind: INT, min: 0, max: 2 }],
   k: [{ name: 'key', kind: STR }],
   // key down / key up (v1.3, games): hold a key instead of a press flash. Same key vocabulary as `k`.
   // The server dedupes (kd while already down is a no-op, ku only for a held key) and releases every

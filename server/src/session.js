@@ -51,8 +51,41 @@ function pngSize(png) {
   return { W: png.readUInt32BE(16), H: png.readUInt32BE(20) };
 }
 
-/** PNG -> {W, H, rgb} (RGB, 3 bytes per pixel). */
-async function decodePng(png) {
+/**
+ * Width and height from a JPEG's first SOF marker (no decoding), or null. Scans the segment markers
+ * (each FFxx with a 2-byte big-endian length) until a Start-Of-Frame (C0..CF, except C4 DHT / C8 JPG / CC DAC),
+ * whose payload is precision(1) height(2) width(2). Used to size-check screencast frames when the wire format
+ * is JPEG (video mode) without a full decode.
+ */
+function jpegSize(buf) {
+  if (buf.length < 4 || buf.readUInt16BE(0) !== 0xffd8) return null;
+  let i = 2;
+  while (i + 9 < buf.length) {
+    if (buf[i] !== 0xff) return null;
+    const marker = buf[i + 1];
+    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      i += 2; // standalone markers carry no length
+      continue;
+    }
+    const len = buf.readUInt16BE(i + 2);
+    if (len < 2) return null;
+    const sof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+    if (sof) {
+      if (i + 9 > buf.length) return null;
+      return { H: buf.readUInt16BE(i + 5), W: buf.readUInt16BE(i + 7) };
+    }
+    i += 2 + len;
+  }
+  return null;
+}
+
+/** Width and height of a PNG or JPEG buffer without a full decode, or null. */
+function imageSize(buf) {
+  return pngSize(buf) ?? jpegSize(buf);
+}
+
+/** PNG or JPEG -> {W, H, rgb} (RGB, 3 bytes per pixel). */
+async function decodeImage(png) {
   const { data, info } = await sharp(png).removeAlpha().raw().toBuffer({ resolveWithObject: true });
   if (info.channels !== 3) throw new Error(`unexpected channel count ${info.channels}`);
   return { W: info.width, H: info.height, rgb: new Uint8Array(data.buffer, data.byteOffset, data.length) };
@@ -485,6 +518,11 @@ const MUTATION_COUNTER_SCRIPT = `(() => {
  *  noCdpShot          TESTS ONLY. Never use Page.captureScreenshot: every capture takes the page.screenshot fallback
  *  dropFrames         TESTS ONLY. () => boolean; screencast frames are discarded while it returns true (simulates a stalled stream)
  *  dial               TESTS ONLY. (address, port) => [address, port]; lets the proxy connect somewhere else than the checked address
+ *  captureFormat      'png' (default) or 'jpeg': the wire format of BOTH the screencast (Page.startScreencast) and the
+ *                     captureScreenshot path. JPEG is the video-mode capture (docs/video-mode.md): it is CHEAPER than PNG on
+ *                     heavy content and its grain is removed by the LiveSession's posterise transform before diffing. screenshot()
+ *                     still returns {W, H, rgb} (a JPEG frame is decoded through the same sharp path).
+ *  jpegQuality        JPEG quality when captureFormat is 'jpeg' (default 70).
  */
 export class BrowserSession extends EventEmitter {
   #opts;
@@ -569,6 +607,8 @@ export class BrowserSession extends EventEmitter {
       screencastMinFrameMs: 0,
       screencastWaitMs: 3000,
       screencastWatchdogMs: 2000,
+      captureFormat: 'png',
+      jpegQuality: 70,
       debounceMs: 40,
       mouseHoldMs: 5000,
       popupGestureMs: 5000,
@@ -1159,6 +1199,27 @@ export class BrowserSession extends EventEmitter {
     return this.setView({ W: size.W, H: size.H, base: size });
   }
 
+  /**
+   * Video mode (docs/video-mode.md): switch the capture wire format ('png' | 'jpeg') and, for JPEG, its quality. BOTH the
+   * screencast and the captureScreenshot path read it (screenshot() still returns {W, H, rgb}). A change while the screencast
+   * is the capture source restarts the stream so the new format takes effect at once; the caller (LiveSession) forces a full
+   * resync separately. @returns {Promise<boolean>} true when the format actually changed.
+   */
+  async setCaptureFormat(format, quality) {
+    const fmt = format === 'jpeg' ? 'jpeg' : 'png';
+    const q = Number.isFinite(quality) ? quality : this.#opts.jpegQuality;
+    const changed = fmt !== this.#opts.captureFormat || (fmt === 'jpeg' && q !== this.#opts.jpegQuality);
+    this.#opts.captureFormat = fmt;
+    this.#opts.jpegQuality = q;
+    if (changed && this.#scMode()) await this.#restartScreencast().catch(() => {});
+    return changed;
+  }
+
+  /** The current capture wire format ('png' | 'jpeg') and, for JPEG, its quality. */
+  get captureFormat() {
+    return { format: this.#opts.captureFormat, quality: this.#opts.jpegQuality };
+  }
+
   async #applyLoop() {
     try {
       while (this.#viewTarget && this.#viewTarget !== this.#viewApplied) {
@@ -1462,10 +1523,12 @@ export class BrowserSession extends EventEmitter {
       const cdp = await this.#cdpSession();
       // CDP PNG with optimizeForSpeed: pixel-identical to page.screenshot but 1.2x to 2.1x faster (docs/perf.md section 2).
       // `clip` makes Chromium return exactly the scene when the device size is a little larger (non-integer base / zoom).
+      // JPEG (video mode) is the same call with format/quality: the compositor encodes it off our process, cheaper than PNG on video.
+      const jpeg = this.#opts.captureFormat === 'jpeg';
       const shot = await Promise.race([
         cdp.send('Page.captureScreenshot', {
-          format: 'png',
-          optimizeForSpeed: true,
+          format: jpeg ? 'jpeg' : 'png',
+          ...(jpeg ? { quality: this.#opts.jpegQuality } : { optimizeForSpeed: true }),
           fromSurface: true,
           captureBeyondViewport: false,
           ...(view.clip ? { clip: view.clip } : {}),
@@ -1515,7 +1578,7 @@ export class BrowserSession extends EventEmitter {
         continue;
       }
       png ??= await this.#playwrightShot(view);
-      const decoded = await decodePng(png);
+      const decoded = await decodeImage(png);
       if (gen !== this.#viewGen) {
         err = new StaleCapture('view changed while decoding');
         continue;
@@ -1562,7 +1625,7 @@ export class BrowserSession extends EventEmitter {
   async latestFrame() {
     const f = this.#latest;
     if (!f) return null;
-    f.decoded ??= decodePng(f.png).catch((err) => {
+    f.decoded ??= decodeImage(f.png).catch((err) => {
       f.decoded = null;
       throw err;
     });
@@ -1607,8 +1670,10 @@ export class BrowserSession extends EventEmitter {
         }
         this.#latest = null;
         // The maximum is the largest viewport we allow, so frames are never scaled down: they are exactly the viewport size.
+        // Video mode (docs/video-mode.md) streams JPEG instead of PNG; the size check below reads either format.
+        const jpeg = this.#opts.captureFormat === 'jpeg';
         this.#scRunning = true;
-        await this.#sc.send('Page.startScreencast', { format: 'png', maxWidth: LIMITS.maxW, maxHeight: LIMITS.maxH, everyNthFrame: 1 });
+        await this.#sc.send('Page.startScreencast', { format: jpeg ? 'jpeg' : 'png', ...(jpeg ? { quality: this.#opts.jpegQuality } : {}), maxWidth: LIMITS.maxW, maxHeight: LIMITS.maxH, everyNthFrame: 1 });
         this.#scBroken = false;
       } catch (err) {
         this.#scRunning = false;
@@ -1658,7 +1723,7 @@ export class BrowserSession extends EventEmitter {
     if (this.#closed || cdp !== this.#sc || !this.#scRunning || !this.#identity() || this.#opts.dropFrames?.()) return;
     this.scStats.frames++;
     const png = Buffer.from(ev.data, 'base64');
-    const size = pngSize(png);
+    const size = imageSize(png); // PNG or JPEG (video mode), without a full decode
     // Only frames of the current viewport size count: right after a resize Chromium still delivers frames of the old size (and
     // sometimes a transient one, e.g. 161x113 for a 161x121 viewport). They are dropped here and never returned.
     if (!size || size.W !== this.W || size.H !== this.H) {
