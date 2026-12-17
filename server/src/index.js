@@ -55,7 +55,11 @@ const server = await startCloudServer({
   httpHandler: createPlayerHandler(playerFile, benchFile),
   onConnection: (conn) => {
     if (active >= maxSessions) {
-      conn.close(4003, 'server full'); // 4003 = "overloaded": the Scratch/TurboWarp client does not retry
+      // Say WHY before closing: the project shows `st` in its URL field, so a refused client sees "server full" instead of
+      // staring at "waiting for the browser server" forever. 4003 = "overloaded": the Scratch/TurboWarp client does not retry.
+      console.log(`refused a connection: ${active}/${maxSessions} sessions in use`);
+      conn.send([['☁ st', `server full (${active}/${maxSessions} sessions in use)`]]);
+      setTimeout(() => conn.close(4003, 'server full'), 2000);
       return;
     }
     active++;
