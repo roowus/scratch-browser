@@ -6,6 +6,14 @@
 # The container runs as a non-root user, launches Chromium with its own namespace sandbox
 # (the server's LAUNCH_ARGS do NOT include --no-sandbox, which is what we want), and talks
 # to the outside world only on port 9080 inside the compose network — Caddy fronts it.
+#
+# At run time it is meant to be started with a READ-ONLY root filesystem (compose: read_only: true)
+# plus tmpfs on /tmp and --shm-size. Nothing in the image is written at run time: the patchright
+# Chromium cache under /home/node/.cache is read-only, and Chromium's user-data-dir, cache and
+# crashpad all live under $TMPDIR (/tmp). Writable paths, and why:
+#   /tmp        Chromium user-data-dir, GPU/shader cache, crashpad, Playwright's temp dirs
+#   /dev/shm    Chromium shared memory (podman: --shm-size=64m; a /dev/shm tmpfs breaks crun here)
+# Nothing else needs to be writable — verified by a rendered session under --read-only.
 
 # ---- deps: resolve npm packages (patchright, playwright, sharp, ws) --------------------------
 FROM node:22-slim AS deps

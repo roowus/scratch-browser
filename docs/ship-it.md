@@ -20,10 +20,21 @@ Verified on the dev machine (Fedora, rootless podman 5.5.2 — no docker daemon 
   the server answers with the initial cloud-variable sets.
 - **Headless Chromium launches and renders inside the rootless container** — no extra
   flags, no seccomp tweaks. With the compose hardening applied (`--cap-drop ALL`,
-  `no-new-privileges`, `pids_limit 256`, `mem 3g`, tmpfs `/tmp` + `/dev/shm`, user
-  `1000:1000`), a project hello produced screencast frames: `capture: full 720 runs`,
-  3–4 frames, ~0.9 M digits of example.com. Rootless podman's nested user namespace is
-  enough for Chromium's own sandbox.
+  `no-new-privileges`, `pids_limit 256`, `mem 3g`, tmpfs `/tmp`, user `1000:1000`), a
+  project hello produced screencast frames: `capture: full 720 runs`, 3–4 frames, ~0.9 M
+  digits of example.com. Rootless podman's nested user namespace is enough for Chromium's
+  own sandbox.
+- **Read-only root filesystem renders too.** Exact flags verified:
+  `--read-only --tmpfs /tmp:size=512m,mode=1777 --shm-size=64m` (plus the hardening
+  above): a session still produced frames (9 messages, 3 frames). The only writable paths
+  are `/tmp` (Chromium's user-data-dir, cache, crashpad) and the 64 MiB shared memory;
+  nothing in the image is written at run time. One podman-specific gotcha: a `/dev/shm`
+  *tmpfs* fails under rootless crun with `--read-only` ("No space left on device"), so the
+  compose file uses `shm_size: 64m` instead, which works on docker and podman alike.
+- **Per-container cookie isolation holds.** Two containers (ports 19081, 19082) run with
+  the read-only flags; `tools/shipit/isolation.mjs` drives each session's browser to a
+  fixture page that sets a cookie and reports it back. Container 0 saw its own cookie,
+  container 1 saw none — the two Chromium instances share no cookie jar.
 - `MAX_SESSIONS=1` enforcement: a second concurrent connection is closed with code
   **4003 "server full"**.
 - Caddyfile syntax validates (`caddy validate`) for both gates: basic_auth (mode A) and
@@ -104,6 +115,35 @@ node tools/shipit/smoke.mjs wss://scratch.example.com --token SECRET
 It prints one line per check; the third line ("first server message after handshake")
 containing real `set` messages means Chromium inside the container launched and the
 session is bridged.
+
+If you deploy one container per user (below), also check they are really isolated from each
+other — `tools/shipit/isolation.mjs` drives each user's session to a cookie fixture and
+asserts user A's cookie never shows up for user B:
+
+```sh
+node tools/shipit/isolation.mjs \
+  --endpoint wss://alice.example.com --endpoint wss://bob.example.com \
+  --fixture-host <a public address the app can reach> --user … --pass '…'
+```
+
+## 2b. Going public: pick an isolation shape
+
+The default deploy runs one container with per-session contexts. That is a boundary between
+*cooperating* users, not against a renderer escape — see
+[docs/hosting.md §2 and §2b](hosting.md) for the precise statement and the three shapes
+(single container / container-per-user / container-per-session), with compose and systemd
+snippets. For the "go public" case:
+
+- **You can enumerate your users** → **container per user** (hosting.md §2b-a): one `app`
+  service per person, `MAX_SESSIONS: "1"`, Caddy routing each by path or per-user token.
+  ~0.5–1 GB each, hard kill = `docker compose stop app_<user>`, everything dropped.
+- **You cannot (open sign-up)** → **container per session** (hosting.md §2b-b): a systemd
+  template unit or a small node supervisor spawns and removes a container per connection.
+  Maximum isolation; the supervisor is privileged code, so run it as a dedicated
+  **rootless podman** user and never mount the docker socket.
+
+Both keep the read-only rootfs, the resource caps and the host-level egress firewall, and
+need no server code change.
 
 ## 3. Pointing the Scratch project at it
 

@@ -40,9 +40,14 @@ services:
     cpus: "1.75" # leave a core for Caddy + the host
     ulimits:
       nofile: 4096
+    # Read-only root filesystem: nothing can persist inside the container even if a page escapes the
+    # renderer. The ONLY writable paths are /tmp (Chromium's user-data-dir, crashpad, scratch) and
+    # shared memory; both are tmpfs and vanish with the container. Verified under rootless podman with
+    # `--read-only --tmpfs /tmp --shm-size=64m`: a session still renders (see docs/ship-it.md §0).
+    read_only: true
     tmpfs:
       - /tmp:size=512m,mode=1777 # Chromium scratch space (--disable-dev-shm-usage is in LAUNCH_ARGS)
-      - /dev/shm:size=64m
+    shm_size: 64m # Chromium shared memory; use shm_size (not a /dev/shm tmpfs) — rootless podman's crun rejects the latter under --read-only
     environment: *app-env
     networks:
       - internal

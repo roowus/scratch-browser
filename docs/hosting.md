@@ -91,22 +91,49 @@ Threat model: a user is a Scratch project (arbitrary code in your *player*, in t
 own browser) that can drive a shared Chromium on your machine to fetch arbitrary URLs and
 render arbitrary pages.
 
-Already true in the code, per connection:
+Already true in the code, per connection (all from `server/src/session.js`, read, not changed):
 
-1. Fresh browser context: no cookies/storage/history from other sessions, nothing persisted.
-2. URL policy on every request and every redirect (policy.js + session-wide route handler).
-3. Per-session filtering proxy in front of Chromium (session.js) — the WebRTC hole is closed
-   at launch flags, and downloads/popups/dialogs/service workers are denied.
-4. Session caps: idle 10 min, lifetime 1 h, 768 MiB page heap.
+1. **A fresh `browser.newContext()` per session** (`start()` → `browser.newContext({...})`):
+   its own cookie jar, localStorage/IndexedDB/sessionStorage, HTTP cache, and service
+   workers (`serviceWorkers: 'block'`). Contexts share only the browser *process* (one
+   shared Chromium per server, `getBrowser()`); they share no storage.
+2. **No persistent profile.** The browser is launched without a `userDataDir`, so nothing is
+   written to a profile on disk; `acceptDownloads: false`, `permissions: []`, dialogs and
+   popups denied (a popup is followed by the main page, never opened as a second tab).
+3. **On disconnect the context is closed and dropped** (`close()` → `context.close()`), and
+   the per-session `FilteringProxy` is closed too. What the session loaded (cookies, cache,
+   history) goes with the context; the next connection gets a brand-new one. (The shared
+   Chromium *process* stays up between sessions — that is the point of the shared browser.)
+4. **URL policy on every request and every redirect** (policy.js + the session-wide route
+   handler), plus the per-session `FilteringProxy` that re-checks the destination of every
+   HTTP request and CONNECT tunnel and pins the checked address — closing the DNS-rebinding
+   TOCTOU window for browser traffic. WebRTC is restricted at launch flags.
+5. **Session caps**: idle 10 min (`#idleTimer`), lifetime 1 h (`#lifeTimer`), plus a page-heap
+   watchdog (`maxHeapBytes`, 768 MiB) and `--js-flags=--max-old-space-size=512` per renderer.
+
+**What that boundary is, precisely.** A per-session context is a boundary between *cooperating
+users*: two honest users of your server cannot see each other's cookies, logins or history, and
+one user's browsing leaves nothing behind for the next. It is **not** a boundary against a
+determined attacker who escapes the renderer sandbox: if a page achieves code execution in the
+Chromium process (or in the shared browser process), every context in that process is reachable.
+Escaping a *context* is a real, if uncommon, class of bug (V8/Blink sandbox escapes, IPC bugs).
+The thing that contains that class is a **separate container per session or per user** — a
+separate Chromium process, separate PID/mount/network namespaces, separate kernel-visible
+footprint — which is exactly what the topologies below add.
 
 The container (`deploy/docker-compose.yml`) adds the layers code cannot give:
 
 - **Unprivileged user** (uid 1000), `cap_drop: ALL`, `no-new-privileges`, default seccomp —
   no host filesystem or mounts visible, no docker socket, Chromium's own namespace sandbox
   on top (the server deliberately does *not* pass `--no-sandbox`).
+- **Read-only root filesystem** (`read_only: true`) with tmpfs on `/tmp` and `--shm-size`:
+  even code that escapes the renderer *inside the container* cannot write a file that outlives
+  the session — nothing in the image is writable at run time (Chromium's user-data-dir, cache
+  and crashpad all live under `/tmp`). Verified under rootless podman: a session still renders
+  with `--read-only --tmpfs /tmp --shm-size=64m` (docs/ship-it.md §0).
 - **Resource caps** for the whole container: `pids_limit: 256`, `mem_limit: 3g`,
-  `cpus: 1.75`, capped `/tmp` and `/dev/shm` tmpfs. A fork bomb or memory hog dies inside
-  the cgroup, not on your machine.
+  `cpus: 1.75`, capped `/tmp` tmpfs and 64 MiB shared memory. A fork bomb or memory hog dies
+  inside the cgroup, not on your machine.
 - **Network namespace as the second SSRF layer**: the app is on a fixed-subnet internal
   bridge, and a host-level nftables rule (deploy/README.md) drops forwarded egress from
   that bridge to RFC1918/loopback/CGNAT/link-local — closing the DNS-rebinding TOCTOU
@@ -130,6 +157,149 @@ Note on per-session exit proxies: session.js already wires per-context Chromium 
 (the `http://per-context` dummy + `FilteringProxy`), but `FilteringProxy` dials upstream
 directly; pointing it at a real upstream proxy is a small future code change if you ever
 need per-user egress IPs.
+
+---
+
+## 2b. Per-user and per-session containers (stronger than contexts)
+
+The container in `deploy/docker-compose.yml` runs **all** sessions in one Chromium process —
+one container, N contexts. That is the cheapest shape and the right default for a trusted
+circle. When you want the isolation boundary to be a *container* rather than a *context*
+(because contexts share a process, section 2), there are two shapes. Both keep the same
+server code: the server is single-tenant by design, so the topology — not the code — is what
+multiplies.
+
+### (a) One app container per user — simplest to operate
+
+Run one `app` container per user (or per small group), each with its own `MAX_SESSIONS` (1 for
+strict per-user isolation), each fronted by the same Caddy but routed by a per-user token or
+path. `deploy/docker-compose.yml` already has the `app` service; make it a template.
+
+```yaml
+# docker-compose.yml (excerpt): duplicate the `app` service once per user, one caddy in front.
+# Copy the whole app block (isolation flags, read-only, tmpfs, networks) and change only the
+# name and MAX_SESSIONS — a copy is clearer here than `extends`, which has awkward merge rules
+# for the anchor-based environment.
+services:
+  app_alice:
+    # ... the same block as `app` in the shipped compose file ...
+    environment:
+      <<: *app-env
+      MAX_SESSIONS: "1"          # exactly one browser for Alice
+  app_bob:
+    # ... the same block as `app` ...
+    environment:
+      <<: *app-env
+      MAX_SESSIONS: "1"
+```
+
+Caddy routes each user to their own container by a path or a token (mode B in the Caddyfile
+generalises to a matcher per user):
+
+```
+{$DOMAIN} {
+	@alice path /alice/*   # or: @alice query k=ALICE_SECRET
+	handle @alice { uri strip_prefix /alice ; reverse_proxy app_alice:9080 }
+	@bob   path /bob/*
+	handle @bob   { uri strip_prefix /bob   ; reverse_proxy app_bob:9080 }
+	reverse_proxy app_alice:9080   # default
+}
+```
+
+Trade-offs: **~0.5–1 GB resident per container** when idle-ish (Chromium idle is a few hundred
+MB; a busy page more), so a 4 GB VPS fits ~3 users, the same budget as 3 sessions — you are
+trading multiplexing for a hard wall. **Hard kill is trivial**: `docker compose stop app_bob`
+drops every cookie, cache and process Bob had; `docker compose rm` erases the container
+itself. **Everything is dropped on disconnect** the same way contexts are (section 2), and
+additionally the whole Chromium process and its namespaces go when the container goes.
+This is the shape to recommend for "a few people I know, each gets their own browser".
+
+### (b) A container per session, spawned on demand — maximum isolation
+
+Strongest shape: a supervisor watches for new cloud connections and starts a *fresh* container
+for each, then removes it when the session ends. No shared process ever, even transiently.
+
+The mechanism that fits this repo without a big orchestrator: run the **supervisor on the host**
+and have it launch the existing image per session, one port each, and have Caddy (or a tiny
+front) route the client to the port the supervisor chose. A **systemd template unit** is the
+lightest version:
+
+```ini
+# /etc/systemd/system/scratch-browser@.service   (instance = a session id)
+[Unit]
+Description=Scratch Browser session %i
+[Service]
+Type=simple
+ExecStart=/usr/bin/podman run --rm --name sbx-%i --read-only \
+  --tmpfs /tmp:size=512m,mode=1777 --shm-size=64m \
+  --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges:true \
+  --pids-limit 256 --memory 2g --network sbx-internal \
+  -e HOST=0.0.0.0 -e PORT=9080 -e MAX_SESSIONS=1 \
+  -e SCREENCAST=1 -e SCREENCAST_MIN_MS=33 -e WS_DEFLATE=1 \
+  localhost/scratch-browser
+RuntimeMaxSec=3600     # mirrors the server's 1 h lifetime cap: systemd kills the container too
+KillMode=mixed
+[Install]
+WantedBy=multi-user.target
+```
+
+Start one with `systemctl start scratch-browser@<id>.service`; it is removed on exit
+(`--rm`) and force-stopped after an hour (`RuntimeMaxSec`). The server's own idle/lifetime
+timers (10 min idle, 1 h lifetime) still run *inside* the container, so a session that goes
+quiet is torn down by the same rules as today — the container follows its only client.
+
+A tiny **node supervisor** is the more flexible variant (it can pick a free port, register it
+with Caddy's admin API, and map a WS connection to a container): it listens on the public port
+itself, and on each new connection starts a container and pipes the socket to it. Sketch:
+
+```js
+// host-side supervisor (not part of the server): one container per accepted WS connection
+wss.on('connection', (ws) => {
+  const port = await freePort();
+  const c = spawn('podman', ['run','--rm','--read-only','--tmpfs','/tmp:size=512m,mode=1777',
+    '--shm-size=64m','--user','1000:1000','--cap-drop','ALL',
+    '--security-opt','no-new-privileges:true','--pids-limit','256','--memory','2g',
+    '-p','127.0.0.1:'+port+':9080','-e','MAX_SESSIONS=1','localhost/scratch-browser']);
+  // wait for the port, then bridge ws <-> ws://127.0.0.1:port/ (same protocol, byte for byte)
+  ws.on('close', () => c.kill('SIGTERM'));   // container and all its browser state vanish
+});
+```
+
+**The security caveat, stated plainly:** a supervisor that starts containers is, by
+construction, code that can ask a container runtime to run something. Treat it as privileged:
+
+- Use **rootless podman under a dedicated unprivileged user** (`sbx-supervisor`), never the
+  docker socket. Do **not** mount `/var/run/docker.sock` into anything — that is root on the
+  host for whoever holds it. With rootless podman there is no daemon and no socket: the
+  supervisor user can only do what that user could already do, and a container it starts runs
+  in that user's own namespace.
+- Keep the supervisor's own code minimal and give it **no network listener beyond the one
+  port** it bridges. It is a bigger attack surface than the container it spawns, so it should
+  be the smallest possible program — the systemd template above avoids writing one at all.
+- Bound it: `--pids-limit`, `--memory`, and a **global cap on concurrent containers** (a
+  counter in the supervisor; without one, N connections = N containers and you OOM the host).
+  `RuntimeMaxSec` / a supervisor timer mirrors the server's 1 h lifetime cap so no container
+  can be forgotten.
+
+### (c) Today's single container — cheapest, weakest
+
+One `app` container, `MAX_SESSIONS` contexts inside one Chromium. Cheapest in RAM (contexts
+share the browser), simplest to run, and the isolation is the per-context boundary of section
+2 — good against cooperating users, not against a renderer escape. This is the default
+`docker-compose.yml` and the right choice until you have a reason (untrusted users, or a
+compliance ask) to pay for (a) or (b).
+
+### Choosing
+
+| Shape | Isolation boundary | RAM for ~3 users | Ops cost | When |
+|---|---|---|---|---|
+| (c) one container, N contexts | Chromium context | ~1 container | none | trusted circle, default |
+| (a) container per user | container + process | ~3 × 0.5–1 GB | one compose entry per user | a few known people, hard kill per person |
+| (b) container per session | container, fresh each time | ~1 GB peak × concurrency | systemd template or a supervisor | untrusted users, max isolation |
+
+For the "go public" case in docs/ship-it.md the recommended shape is **(a)** if you can
+enumerate your users, **(b)** if you cannot. All three keep the read-only rootfs and the
+host-level egress firewall; none of them needs a server code change.
 
 ---
 
