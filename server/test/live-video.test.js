@@ -1,6 +1,6 @@
 // LiveSession video mode (docs/video-mode.md, docs/protocol.md "Video mode (v1.4)"): the `v,<mode>` event switches the
-// capture tier (JPEG + posterise), the transform is applied BEFORE the diff and stored in `sent`, a mode switch forces a
-// full resync with the queue drained, and the auto policy turns video on/off with hysteresis. Fake session, real cloud.
+// capture tier (JPEG + posterise), the transform is applied BEFORE the diff and stored in `sent`, and a mode switch forces
+// a full resync with the queue drained. Quality only ever changes by a user event -- no auto policy. Fake session, real cloud.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once, EventEmitter } from 'node:events';
@@ -28,7 +28,7 @@ class FakeSession extends EventEmitter {
   async start({ W, H }) {
     this.W = W;
     this.H = H;
-    this.img = this.#noise(); // start heavy: many runs, so the auto policy sees a video-like page
+    this.img = this.#noise(); // start heavy: many runs, so a diff produces many strokes
   }
   async resize(W, H) {
     this.W = W;
@@ -91,7 +91,6 @@ async function setup(liveOpts = {}, ctx = null) {
     await server.close().catch(() => {});
   });
   const frames = []; // {seq, W, H, flags, payload}
-  const statuses = [];
   let evId = 0;
   const events = [];
   const send = (...evs) => {
@@ -105,7 +104,6 @@ async function setup(liveOpts = {}, ctx = null) {
       const m = JSON.parse(line);
       if (/^☁ f\d$/.test(m.name)) payload = m.value;
       if (m.name === '☁ seq') seq = Number(m.value);
-      if (m.name === '☁ st') statuses.push(m.value);
     }
     if (seq !== null && seq > 0 && payload) {
       const f = decodeFrame(payload);
@@ -121,7 +119,7 @@ async function setup(liveOpts = {}, ctx = null) {
       await sleep(10);
     }
   };
-  return { fake, live: () => live, server, ws, frames, statuses, send, sleep, until };
+  return { fake, live: () => live, server, ws, frames, send, sleep, until };
 }
 
 async function teardown(t) {
@@ -224,46 +222,4 @@ test('a repeated v at the current mode does nothing (no second resync)', async (
   await t.sleep(250);
   assert.equal(t.frames.length, 2, 'no extra frame');
   assert.equal(t.fake.captureCalls.length, calls, 'no extra setCaptureFormat');
-});
-
-test('auto: 3 heavy frames switch video on; staying under the low threshold for the hold time switches it off', async (ctx) => {
-  const t = await setup({ videoAuto: true, videoHighStrokes: 100, videoLowStrokes: 10, videoLowHoldMs: 200 }, ctx);
-  t.send(`h,1,${W},${H}`); // the full frame is already heavy (W*H runs > 100): streak 1
-  await t.until(() => t.frames.length === 1);
-  assert.equal(t.live().videoMode, VIDEO_MODE.NORMAL, 'one heavy frame is not enough');
-  t.send('a,99999');
-  // frame 2: another heavy diff
-  t.fake.noise();
-  t.fake.emit('dirty');
-  await t.until(() => t.frames.length === 2);
-  t.send('a,99999');
-  // frame 3: heavy again -> 3 in a row -> video ON
-  t.fake.noise();
-  t.fake.emit('dirty');
-  await t.until(() => t.live().videoMode === VIDEO_MODE.VIDEO && t.fake.captureCalls.at(-1)?.[0] === 'jpeg', 4000);
-  assert.ok(t.statuses.some((s) => s.startsWith('video mode on - ')), `a status hint was sent: ${JSON.stringify(t.statuses)}`);
-  // now light frames: below the low threshold, and after the hold time video goes OFF
-  const until = Date.now() + 4000;
-  while (t.live().videoMode !== VIDEO_MODE.NORMAL && Date.now() < until) {
-    t.send('a,99999');
-    t.fake.emit('dirty'); // nothing changed -> 0 runs -> below the low threshold
-    await t.sleep(50);
-  }
-  assert.equal(t.live().videoMode, VIDEO_MODE.NORMAL, 'auto switched video off after the hold time under the low threshold');
-  assert.deepEqual(t.fake.captureCalls.at(-1), ['png', undefined]);
-});
-
-test('a manual v disables the auto policy for the rest of the session', async (ctx) => {
-  const t = await setup({ videoAuto: true, videoHighStrokes: 1, videoLowStrokes: 1, videoLowHoldMs: 50 }, ctx);
-  t.send(`h,1,${W},${H}`);
-  await t.until(() => t.frames.length === 1);
-  t.send('a,1', 'v,0'); // the user explicitly picks normal; auto must not override it
-  await t.sleep(200);
-  for (let i = 0; i < 6; i++) {
-    t.fake.noise();
-    t.fake.emit('dirty');
-    await t.sleep(40);
-  }
-  await t.sleep(300);
-  assert.equal(t.live().videoMode, VIDEO_MODE.NORMAL, 'auto stays off after a manual choice');
 });

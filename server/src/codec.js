@@ -34,13 +34,7 @@ export const FLAG_CLEAR = 1;
 // never shows its earlier frames as a partial repaint (bands). Servers that do not set it and
 // projects that ignore it behave exactly as today.
 export const FLAG_BATCH_END = 2;
-// QUALITY / stage-hint auto-adapt (v1.5, docs/protocol.md "Quality settings"): bit2 (value 4) on a FULL frame means
-// "the SERVER chose this scene size (it fits the player's window; the stage-hint auto-adapt): adopt it as your own
-// requested size (scene_w), the way you would a size you asked for yourself". A project that ignores the bit would
-// see frames of an unexpected size and re-ask for its own after its mismatch watchdog (a benign flip-flop), so the
-// bit is set only on the one full frame that carries an auto-adapted size.
-export const FLAG_ADOPT = 4;
-export const FLAG_KNOWN = FLAG_CLEAR | FLAG_BATCH_END | FLAG_ADOPT;
+export const FLAG_KNOWN = FLAG_CLEAR | FLAG_BATCH_END;
 export const HEADER_DIGITS = 10;
 export const GROUP_HEADER_DIGITS = 17; // rgb(8) h(4) n(5)
 export const RECT_DIGITS = 12; // x(4) y(4) w(4)
@@ -68,7 +62,7 @@ for (let i = 0; i < 10000; i++) P4[i] = String(i).padStart(4, '0');
  * @returns {string[]}
  * @throws {RangeError} on invalid sizes, runs outside the scene, w<1, rgb out of range
  */
-export function encodeFrames({ W, H, runs, clear = false, maxDigits = MAX_PAYLOAD_DIGITS, endOfBatch = false, adopt = false }) {
+export function encodeFrames({ W, H, runs, clear = false, maxDigits = MAX_PAYLOAD_DIGITS, endOfBatch = false }) {
   if (!Number.isInteger(W) || !Number.isInteger(H) || W < 1 || H < 1 || W > MAX_DIMENSION || H > MAX_DIMENSION) {
     throw new RangeError(`scene size must be 1..${MAX_DIMENSION}, got ${W}x${H}`);
   }
@@ -102,7 +96,7 @@ export function encodeFrames({ W, H, runs, clear = false, maxDigits = MAX_PAYLOA
   }
 
   if (count === 0)
-    return clear ? [header(W, H, FLAG_CLEAR | (endOfBatch ? FLAG_BATCH_END : 0) | (adopt ? FLAG_ADOPT : 0))] : [];
+    return clear ? [header(W, H, FLAG_CLEAR | (endOfBatch ? FLAG_BATCH_END : 0))] : [];
 
   // Pass 2: counting sort of run indices by group id (stable => scanline order kept inside a group).
   const G = groupColours.length;
@@ -146,7 +140,6 @@ export function encodeFrames({ W, H, runs, clear = false, maxDigits = MAX_PAYLOA
     }
   }
   if (endOfBatch) parts[0] = withFlag(parts[0], FLAG_BATCH_END);
-  if (adopt && clear) parts[0] = withFlag(parts[0], FLAG_ADOPT); // only a FULL frame can carry the adopt hint
   payloads.push(parts.join(''));
   return payloads;
 }

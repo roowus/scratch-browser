@@ -255,7 +255,7 @@ test('decoder rejects malformed payloads', () => {
     'non-digit': good.slice(0, 30) + 'x' + good.slice(31),
     'separator': good.slice(0, 30) + ',' + good.slice(31),
     'zero W': '1000000041',
-    'unknown flag': good.slice(0, 9) + '8' + good.slice(10), // bit3+ is unknown; bit1 (batch end) and bit2 (adopt, FLAG_ADOPT) are known
+    'unknown flag': good.slice(0, 9) + '4' + good.slice(10), // only bit0 (clear) and bit1 (batch end, a proposal) are known: flags > 3 is rejected
     'rect outside (x+w)': good.slice(0, -12) + '000900020003',
     'rect outside (y)': good.slice(0, -12) + '000100040003',
     'w = 0': good.slice(0, -12) + '000100020000',

@@ -30,9 +30,8 @@ export function decodeFrame(str) {
   const H = field(str, 5, 4, 'H');
   const flags = field(str, 9, 1, 'flags');
   if (W < 1 || H < 1) throw new Error(`bad scene size ${W}x${H}`);
-  // bit0 = clear; bit1 = batch end (frame-group proposal), no drawing effect; bit2 = "adopt this scene size"
-  // (stage-hint auto-adapt, docs/protocol.md "Quality settings"), also no drawing effect for the reference decoder.
-  if (flags > 7) throw new Error(`unknown flags ${flags}`);
+  // bit0 = clear; bit1 = batch end (frame-group proposal), no drawing effect. Nothing else is known.
+  if (flags > 3) throw new Error(`unknown flags ${flags}`);
 
   const rects = [];
   let pos = 10;

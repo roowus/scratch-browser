@@ -72,10 +72,8 @@ rect   := x(4) y(4) w(4)                                  = 12 digits
 
 - `ver` = `1`.
 - `W`,`H` = scene size in scene pixels (the size of the picture the server rendered). Max 9999.
-- `flags`: bit0 (value 1) = "clear first": project does `erase all` before drawing. bit2 (value 4) = "the SERVER chose
-  this scene size" (stage-hint auto-adapt, see "Quality settings (v1.5)"): on a FULL frame only, the project adopts
-  the size as its own requested size. bit1 (value 2) is reserved by the frame-group proposal (docs/high-motion.md).
-  All other bits must be 0.
+- `flags`: bit0 (value 1) = "clear first": project does `erase all` before drawing. bit1 (value 2) is reserved by the
+  frame-group proposal (docs/high-motion.md, unused by default). All other bits must be 0.
 - `rgb` = 24-bit colour as a decimal integer, `0..16777215` (`R*65536 + G*256 + B`), 8 digits.
 - A group draws `n` rectangles of height `h` (scene pixels) in colour `rgb`. v1 servers only emit `h = 1` (horizontal runs);
   the field exists so large flat areas can later be drawn with a thicker pen.
@@ -224,26 +222,34 @@ the server produces them.
   picture. The cost is one full redraw (~0.5-3 s); switches are hysteresis-bounded (below) so a page cannot flap.
 - The project UI is a **Video** toggle button (label shows the current mode: `Normal` / `Video` / `Low`; the pill is
   filled dark while a lossy tier is on). One tap cycles normal -> video -> video-low -> normal and sends `v,<mode>`.
-- **Auto** (server option, off by default): switch video ON after 3 consecutive frames whose stroke count exceeds ~60k,
-  OFF after 10 s of frames under ~10k strokes (hysteresis). The estimate is free (the run count of the diff just
-  computed). A manual `v` disables auto for the session. When auto switches, the server sends the project a status hint
-  with the `st` convention (see "Status"), so the user sees why the picture softened.
+  This toggle (and the settings menu's quality rows) is the ONLY thing that changes quality: there is no automatic
+  switching (the old server-side auto policy was removed).
 - The server remembers the mode per project; a project restart (a restarted `h`) resets it to normal (the project's
   onflag resets its toggle too).
 
 ## Quality settings (v1.5)
 
-The user's feedback on video mode: the frame rate is good, the colour is bad. Both knobs of the lossy recipe are now
-USER settings, chosen in the project's settings menu and carried to the server with ONE upstream event:
+The user's feedback on video mode: the frame rate is good, the colour is bad. Quality has FOUR user settings, all
+MANUAL -- chosen in the project's UI (the bar and the settings menu) and sent to the server as ordinary upstream
+events. NOTHING adapts automatically: there is no server-side quality policy, no stage-hint auto-adapt, and the
+server never changes the scene size on its own (removed along with the old `?stage=WxH` hint and the frame-flags
+"adopt" bit; only a project `x` event changes the scene size).
+
+1. **Colours** -- the FLAT posterise palette size of the lossy tiers, 8..256, sent as `q,<colours>,<jpegQ>` (below).
+2. **JPEG quality** -- the JPEG capture quality, 30..95, sent in the same `q` event.
+3. **Detail** -- the SCENE size, sent as an `x,W,H` event (Small = base / 2 or Full = base; the same path as the
+   bar's Small | Full switch).
+4. **Zoom** -- page zoom, sent as a `z,<percent>` event (a readout in the settings menu; the control stays in the bar).
+
+The `q` event in full:
 
     q,<colours>,<jpegQ>
 
-- `colours` = the FLAT posterise palette size, 8..256. The wire representation is this one flat count; the server maps
-  it to per-channel power-of-two levels (the bit-mask posterise of server/src/qm.js) by snapping to the NEAREST entry
-  of `QUALITY_PRESETS`: 8 = 2x2x2, 16 = 2x4x2, 32 = 2x8x2, 64 = 4x4x4, 128 = 4x8x4 (the v1.4 recipe), 256 = 4x8x8.
-  Green always gets the most levels. (A per-channel-levels wire format was rejected: one flat count is what a menu
-  shows, and 216 = 6x6x6 is not expressible by the bit-mask posterise.)
-- `jpegQ` = the JPEG capture quality, 30..95. Defaults: 128 colours, q70 (exactly the v1.4 recipe).
+- `colours` is mapped by the server to per-channel power-of-two levels (the bit-mask posterise of server/src/qm.js)
+  by snapping to the NEAREST entry of `QUALITY_PRESETS`: 8 = 2x2x2, 16 = 2x4x2, 32 = 2x8x2, 64 = 4x4x4, 128 = 4x8x4
+  (the v1.4 recipe), 256 = 4x8x8. Green always gets the most levels. (A per-channel-levels wire format was rejected:
+  one flat count is what a menu shows, and 216 = 6x6x6 is not expressible by the bit-mask posterise.)
+- Defaults: 128 colours, q70 (exactly the v1.4 recipe).
 - Both arguments are CLAMPED by the event parser (events.js), never dropped; `q,<colours>` (no quality) keeps the
   current jpegQ. A repeated identical `q` does nothing.
 - Applying: the server stores the pair on the LiveSession (persisted per session: it survives a dead browser session
@@ -272,18 +278,6 @@ USER settings, chosen in the project's settings menu and carried to the server w
   layout keeps its 960-space pixel positions and must be re-laid-out by hand for a shipped variant). The e2e suite
   verifies a 1280x960 build draws its 1280x912 scene pixel-perfect (MAE 0.4).
 
-- **STAGE HINT / auto-adapt to the window (v1.5).** The project cannot sense the player's window or fullscreen size;
-  the PACKAGED PLAYER page can. With `node tools/package/package.mjs --stage-hint`, the page's WebSocket constructor
-  is wrapped so every cloud connection URL carries `?stage=<canvas CSS W>x<H>`, and the page reloads itself (once,
-  debounced 2 s) when fullscreen mode is entered or left -- a WebSocket URL can only change on a (re)connect. The
-  server reads the hint once per connection at upgrade time (CloudConnection.stageHint; absent or malformed = no
-  hint). LiveSession then applies it ONCE per connection, before the user picks anything: the largest supported k
-  preset (1, 2) whose scene fits the window becomes the scene size, sent as a full frame with flags bit2 ("adopt this
-  size") so the project takes it as its own requested size instead of asking for the old one back with its
-  wrong-size watchdog. A manual size pick by the project (any `x` event) makes detailManual: the hint never acts
-  again for this connection; a project restart or a fresh browser session re-applies it. On turbowarp.org (no hint)
-  nothing changes.
-
 ## Status (`☁ st`)
 
 LOADING SIGNAL (v1.2): while a navigation is in progress the status text STARTS WITH `loading ` (for example `loading https://x.org/...`).
@@ -293,8 +287,3 @@ An optional percentage may follow as `loading 40% https://...`; the project fill
 animates an indeterminate segment.
 
 Free text, <= 200 characters, shown by the project in its status bar: `"<title> - <url>"` or `"loading <url>..."`.
-
-VIDEO-MODE HINT (v1.4): when the AUTO video-mode policy switches a tier on or off by itself (not a user toggle, which
-the project already knows about), the server prefixes the status with `"video mode on - "` or `"video mode off - "` so
-the user sees why the picture softened or sharpened. The project only special-cases the `"loading "` prefix; the hint is
-plain text in the URL field and is replaced by the next page status.

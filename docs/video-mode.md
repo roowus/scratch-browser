@@ -15,12 +15,13 @@
 > **IMPLEMENTED (protocol v1.4).** Shipped as: `server/src/qm.js` (`posterise`, `captureFormatFor`),
 > `server/src/session.js` (`captureFormat`/`jpegQuality` for BOTH the screencast and captureScreenshot paths;
 > `setCaptureFormat()` restarts the stream), `server/src/live.js` (a `frameTransform` hook applied before the diff,
-> `sent` stores the TRANSFORMED picture, a `v,<mode>` event that forces a drained full resync, the auto policy), the
+> `sent` stores the TRANSFORMED picture, a `v,<mode>` event that forces a drained full resync), the
 > project's **Video** toggle button (`scratch/browser/main.gs`), and docs/protocol.md "Video mode (v1.4)".
 > Differences from the patch outline below: (1) the half-res scene size is driven by the PROJECT through the existing
 > `x` path (like the Small switch) — the server has no second scaling path; (2) mode 1 ("video") keeps the current scene
-> size and only changes the capture format + transform; (3) auto is a server option (`videoAuto`, off by default) and a
-> manual `v` disables it; the auto hint rides the existing `st` status prefix. The measured numbers below are unchanged.
+> size and only changes the capture format + transform; (3) the AUTO policy (below) was REMOVED: quality changes only
+> when the user acts (the Video button or the settings menu's `q` event) — there is no server-side auto switching and
+> no `videoAuto` option any more. The measured numbers below are unchanged.
 
 The user reports buffering/stutter on video and 3D-heavy pages. Root cause, measured: on
 content that changes every pixel (a 30 fps `<canvas>` "video", a busy 3D scene), today's
@@ -132,7 +133,7 @@ Two tiers, same mechanism:
 - **video (default when active): CDP JPEG q70 at native resolution + posterise to 128
   colours.** ~17k strokes / ~208k digits per video frame (~3 updates/s), text still readable,
   no upscale stage, capture is CHEAPER than today (33 vs 49 ms).
-- **video-low (user opt-in, or auto for extreme content): half-res (480x336) JPEG q70 +
+- **video-low (user opt-in): half-res (480x336) JPEG q70 +
   posterise to 128 colours, runs diffed on the native grid and drawn as 2x2 strokes
   (pen size x2, coordinates x2).** ~12k strokes / ~150k digits (~4.3 updates/s); blurry text.
 
@@ -140,14 +141,13 @@ Never activate on text-like content without the quantise — raw JPEG makes scro
 
 ### When it activates
 
-Both, with the manual toggle overriding:
+Only the user, by hand (REMOVED 2026-12: the old server-side auto policy — video on after 3 consecutive frames above
+~60k strokes, off after 10 s under ~10k strokes — surprised users by degrading quality without consent, and was
+taken out; there is no `videoAuto` option any more):
 
 - **User toggle**: a "video mode" switch in the project UI (or `?video=1`), carried to the
   server as a cloud variable the project writes (e.g. `☁ mode` = 1 / 2 / 0), same channel as
   the existing view requests.
-- **Auto**: after 3 consecutive captures whose estimated stroke count exceeds ~60k (or digits
-  > 400k), switch to video; after 10 s of frames under ~10k strokes, switch back. The estimate
-  is free: it is the run count of the diff just computed.
 
 ### Exact knobs
 
@@ -192,5 +192,5 @@ Both, with the manual toggle overriding:
   2x2). Drawing a diff-frame on the old interpretation would scribble at 1x. The project must
   flip its scale BEFORE the first post-switch frame is drawn; the server therefore sends the
   mode variable first, waits for the ack (or a beat), then sends the clear frame.
-- Cost of a switch: one full-frame redraw (~0.5-3 s of drawing). Switches are hysteresis-
-  bounded (the auto thresholds above) so a marginal page cannot flap.
+- Cost of a switch: one full-frame redraw (~0.5-3 s of drawing). The user's toggles are discrete
+  taps, so a marginal page cannot flap the mode.

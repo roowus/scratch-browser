@@ -36,13 +36,8 @@ const { values: opt } = parseArgs({
     // REPEATABLE: the type below is string, but multiple --extension flags are joined here.
     extension: { type: 'string', multiple: true, default: [] },
     title: { type: 'string', default: 'Scratch Browser' },
-    // Append a small script that tags every cloud WebSocket URL with the player's canvas size (?stage=WxH) and
-    // reloads the page (debounced) when fullscreen mode is entered or left, so the server's auto-adapt (which picks
-    // the largest Detail preset that fits the window, docs/protocol.md "Quality settings") sees the new size.
-    'stage-hint': { type: 'boolean', default: false },
   },
 });
-const STAGE_HINT = opt['stage-hint'];
 if (!opt.sb3) {
   console.error('missing --sb3 <file>');
   process.exit(2);
@@ -98,55 +93,7 @@ o.controls.greenFlag.enabled = true;
 o.controls.stopAll.enabled = true;
 
 const result = await packager.package();
-let html = Buffer.from(result.data).toString('utf8');
-if (STAGE_HINT) {
-  // Injected FIRST THING in <head> (before the packager's own scripts run): wrap window.WebSocket so every cloud
-  // connection URL carries the canvas CSS size at connect time, and reload the page when fullscreen mode toggles
-  // (a WebSocket URL change needs a reconnect; the provider reconnects transparently after the reload). Debounced
-  // and only when the size actually changed category, per the auto-adapt doc.
-  const script = `<script>
-(function () {
-  'use strict';
-  var NativeWS = window.WebSocket;
-  var last = '';
-  function stageParam() {
-    try {
-      var c = document.querySelector('canvas');
-      var r = c ? c.getBoundingClientRect() : null;
-      var s = r ? Math.round(r.width) + 'x' + Math.round(r.height) : '';
-      return s && s !== '0x0' ? s : '';
-    } catch (e) { return ''; }
-  }
-  window.WebSocket = function (url, protocols) {
-    try {
-      if (typeof url === 'string' && url.indexOf('ws') === 0) {
-        var s = stageParam();
-        if (s) url += (url.indexOf('?') < 0 ? '?' : '&') + 'stage=' + s;
-      }
-    } catch (e) {}
-    return protocols === undefined ? new NativeWS(url) : new NativeWS(url, protocols);
-  };
-  window.WebSocket.prototype = NativeWS.prototype;
-  Object.defineProperty(window.WebSocket, 'CONNECTING', { value: 0 });
-  Object.defineProperty(window.WebSocket, 'OPEN', { value: 1 });
-  Object.defineProperty(window.WebSocket, 'CLOSING', { value: 2 });
-  Object.defineProperty(window.WebSocket, 'CLOSED', { value: 3 });
-  var timer = 0;
-  function maybeReload() {
-    var s = stageParam();
-    if (s && s !== last) {
-      clearTimeout(timer);
-      timer = setTimeout(function () { window.location.reload(); }, 2000); // debounced: one reload per fullscreen toggle
-    }
-    last = s;
-  }
-  window.addEventListener('fullscreenchange', maybeReload);
-  window.addEventListener('resize', maybeReload);
-})();
-</script>`;
-  html = html.replace('<head>', '<head>' + script);
-  console.log('  stage hint: on (every cloud connection carries ?stage=WxH; fullscreen toggles reload to re-announce it)');
-}
+const html = Buffer.from(result.data).toString('utf8');
 fs.mkdirSync(path.dirname(path.resolve(opt.out)), { recursive: true });
 fs.writeFileSync(opt.out, html);
 console.log(`wrote ${opt.out} (${(html.length / 1024).toFixed(0)} KiB); cloud host ${opt.cloud}`);
