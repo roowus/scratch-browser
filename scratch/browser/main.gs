@@ -102,6 +102,8 @@ var last_is_ack = 0;
 var last_written = 0;      # (read of `ev` so goboscript keeps the variable)
 list evk_q;                # rolling list of the last 8 KEY events (kd / ku), written to the cloud variable `evk`
 var last_writtenk = 0;     # (read of `evk` so goboscript keeps the variable)
+list copy_link;            # Scratch instruction screen: holds tw_link so its MONITOR (added by the bake,
+                           # visible at the bottom) shows the link as selectable, copyable DOM text
 
 # Key tracking (key_poll): every key we can send kd / ku for, with its state, parallel lists.
 #   0 = up (nothing sent for the current press), 1 = down, kd sent (a ku will follow),
@@ -534,24 +536,18 @@ proc show_fallback twok {
     erase_all;
     fill -60, 0, STAGE_W + 120, STAGE_H, C_FALLBACK;
     if $twok == 0 {
-        # ALL sz 2 (measured, see the study): on scratch.mit.edu the stage is 480x360 and this 960-space
-        # layout is shown through its centred middle (stage x -240..240 = UI 240..720, stage y -180..180 =
-        # UI 164..556), so every line must be <= 29 chars (29 * 16 = 464) to stay inside it. sz 1 text is
-        # only 8x16 stage px there -- the user report: hard to read. Screenshot study of the candidates
-        # (as-is / all sz 1 / half-scaled text proc / all sz 2) picked sz 2 clearly: bigger and crisp;
-        # the half-scaled vector glyphs rendered grey mush after the 2x pen-layer downsample.
-        text_center 188, "Run the browser on TurboWarp", 2;
-        text_center 244, "On Scratch, cloud variables", 2;
-        text_center 292, "can't reach a browser server.", 2;
-        text_center 356, "On a hosted server, claim a", 2;
-        text_center 404, "session at its /claim page,", 2;
-        text_center 452, "then open your personal link:", 2;
-        # The link on its own line at the BOTTOM (UI y 492..536: the pill's bottom row 536 is stage y -176,
-        # inside Scratch's -180 edge; y >= 540 would be cut off). White on the dark pill = the URL-field
-        # look, so it reads as the one thing to copy. lit = 1: the glyphs are black, brightness +100
-        # turns the stamp white.
-        fill 272, 492, 416, 44, C_ACTIVE;
-        text (STAGE_W - length tw_link * 8 * 2) / 2, 498, tw_link, 2, 200, 1;
+        # sz 1 body text (the user report: the all-sz-2 screen is way too large); only the title is sz 2.
+        # The link is NOT pen-drawn: it goes into the `copy_link` LIST, whose MONITOR (added to the sb3 by
+        # the bake, visible, bottom of the stage) is a DOM element -- the ONE place on the stage a visitor
+        # can select and copy the link with the mouse (pen text is stamped pixels, not selectable).
+        text_center 200, "Run the browser on TurboWarp", 2;
+        text_center 270, "On Scratch, cloud variables can't reach", 1;
+        text_center 305, "a browser server, so the real thing only", 1;
+        text_center 340, "runs on TurboWarp:", 1;
+        text_center 380, "On a hosted server, claim a session at", 1;
+        text_center 415, "its /claim page, then open your link.", 1;
+        delete copy_link;
+        add tw_link to copy_link;       # shows in the visible `copy_link` list monitor (bottom-left)
     } else {
         text_center 210, "Connecting to the browser server...", 2;
         text_center 290, "This usually takes less than a minute.", 1;
@@ -932,7 +928,9 @@ onflag {
             field_dirty = 1;
             parse_loading;
         }
-        if fallback == 1 and fb_st != st {
+        if tw_ok == 1 and fallback == 1 and fb_st != st {
+            # TurboWarp only: without a server (Scratch screen, tw_ok == 0) the status never says anything,
+            # and draw_fb_status's band fill (y 418..462) would erase the bottom instruction line (y 415..431).
             fb_st = st;
             draw_fb_status;         # the server said something new while we wait ("server full", "loading 40% ...")
         }
