@@ -71,8 +71,8 @@ test('the drawn scenes are the ones the generator builds (pixel-exact round trip
   });
 });
 
-test('the built .sb3 stays inside the Scratch upload budget with the demo lists on board', () => {
-  const sb3 = buildBrowserProject({});
+test('the built .sb3 stays inside the Scratch upload budget with the demo lists on board', async () => {
+  const sb3 = await buildBrowserProject({});
   const mb = sb3.length / (1024 * 1024);
   console.log(`built browser.sb3: ${(sb3.length / 1024).toFixed(0)} kB (budget 5 MB)`);
   assert.ok(mb < 5, `sb3 size ${mb.toFixed(2)} MB < 5 MB`);

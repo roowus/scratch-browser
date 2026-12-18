@@ -50,7 +50,7 @@ const C_FIELD = 0xffffff;
 let browser;
 let sb3;
 before(async () => {
-  sb3 = buildBrowserProject({ out: path.join(OUT, 'browser.sb3') });
+  sb3 = await buildBrowserProject({ out: path.join(OUT, 'browser.sb3') });
   browser = await launchBrowser();
 });
 after(async () => {
@@ -1241,7 +1241,7 @@ describe('demo mode forced in TurboWarp (docs/demo-mode.md: the "demo" broadcast
 
 describe('higher-resolution build (--stage 1280x960)', () => {
   test('a 1280x960 stage build draws its 1280x912 scene pixel-perfect (one command, docs/project-ui.md)', async () => {
-    const big = buildBrowserProject({ out: path.join(OUT, 'browser-1280.sb3'), stage: '1280x960' });
+    const big = await buildBrowserProject({ out: path.join(OUT, 'browser-1280.sb3'), stage: '1280x960' });
     const server = new FakeServer();
     await server.start();
     const player = await openPlayer(browser, big, server.port, { stageW: 1280, stageH: 960 });

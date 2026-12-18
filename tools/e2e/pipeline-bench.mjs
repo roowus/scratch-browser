@@ -93,7 +93,7 @@ function bigPage(runs) {
 async function runOnce(browser, root, scenario) {
   const abs = path.resolve(root);
   const { LiveSession } = await import(pathToFileURL(path.join(abs, 'server/src/live.js')).href);
-  const sb3 = buildBrowserProject({ projectDirOverride: path.join(abs, 'scratch/browser') });
+  const sb3 = await buildBrowserProject({ projectDirOverride: path.join(abs, 'scratch/browser') });
   const base = scenario === 'first' ? bigPage(Number(opt.runs)) : makeScene(W, H);
   const fake = new SyntheticSession(base, Number(opt.shot));
   const rec = { sends: [], acks: [], ackMsgs: 0, sentPic: null, verBySeq: new Map(), tHello: 0 };
