@@ -24,6 +24,7 @@ import path from 'node:path';
 import { chromium as stockChromium } from 'playwright';
 import { chromium as patchedChromium } from 'patchright';
 import sharp from 'sharp';
+import { viaValue } from './abuse.js';
 import { checkUrl, normaliseInput, cachedResolver, defaultResolve } from './policy.js';
 import { stealthEnabled, buildProfile, initScript, needsInitScript, identityArgs, looksHeadless } from './stealth.js';
 import { computeView, sceneToCss, scrollSceneToCss } from './view.js';
@@ -249,6 +250,7 @@ export class FilteringProxy {
   #sockets = new Set();
   #check;
   #dial;
+  #mark;
   port = 0;
   /** Diagnostics: how many CONNECTs were refused, and the last ones with host and reason (status line / ops). */
   refusedCount = 0;
@@ -260,9 +262,13 @@ export class FilteringProxy {
    * @param onBlocked ({url, reason}) => void
    * @param dial (TESTS ONLY) (address, port) => [address, port] to actually connect to
    */
-  constructor({ check, onBlocked = () => {}, dial = null, maxConnections = 128, socketTimeoutMs = 60_000 }) {
+  constructor({ check, onBlocked = () => {}, dial = null, mark = null, maxConnections = 128, socketTimeoutMs = 60_000 }) {
     this.#check = check;
     this.#dial = dial;
+    // Egress marking (abuse.js): {via, session} adds these two headers to every forwarded plain-HTTP
+    // request. (CONNECT tunnels are opaque byte pipes: the encrypted requests inside are marked by
+    // the route handler in BrowserSession instead.)
+    this.#mark = mark;
     this.onBlocked = onBlocked;
     this.maxConnections = maxConnections;
     this.socketTimeoutMs = socketTimeoutMs;
@@ -355,6 +361,10 @@ export class FilteringProxy {
     for (const [k, v] of Object.entries(req.headers)) if (!HOP_BY_HOP.has(k)) headers[k] = v;
     headers.host = u.host;
     headers.connection = 'close';
+    if (this.#mark) {
+      headers.via = this.#mark.via; // overwrite, never duplicate: the route layer may already have set the same value
+      headers['x-scratch-browser-session'] = this.#mark.session;
+    }
     let socket;
     try {
       socket = await this.#connect(r, u.hostname, Number(u.port || 80));
@@ -539,6 +549,9 @@ const MUTATION_COUNTER_SCRIPT = `(() => {
  *  noCdpShot          TESTS ONLY. Never use Page.captureScreenshot: every capture takes the page.screenshot fallback
  *  dropFrames         TESTS ONLY. () => boolean; screencast frames are discarded while it returns true (simulates a stalled stream)
  *  dial               TESTS ONLY. (address, port) => [address, port]; lets the proxy connect somewhere else than the checked address
+ *  sessionId          when set, egress marking is on: every outbound page request carries Via: ScratchBrowser/1.5 (... report abuse
+ *                     to <contact>) and X-Scratch-Browser-Session: <sessionId> (abuse.js, docs/hosting.md)
+ *  abuseContact       the contact named in the Via header (default: env ABUSE_CONTACT, or "the operator of this service")
  *  captureFormat      'png' (default) or 'jpeg': the wire format of BOTH the screencast (Page.startScreencast) and the
  *                     captureScreenshot path. JPEG is the video-mode capture (docs/video-mode.md): it is CHEAPER than PNG on
  *                     heavy content and its grain is removed by the LiveSession's posterise transform before diffing. screenshot()
@@ -596,6 +609,9 @@ export class BrowserSession extends EventEmitter {
   #mouseChain = Promise.resolve();
   #lastCss = null; // CSS px position the pointer is known to be at (reset by every view change)
   #heldKeys = new Set(); // Playwright key names currently held down (kd without its ku yet)
+  // Egress marking (abuse.js): non-null = add the Via / X-Scratch-Browser-Session headers to every
+  // outbound page request (route handler below for ALL requests, FilteringProxy for plain HTTP hops).
+  #mark = null;
   // loading progress (Playwright request events, no CDP Network domain)
   #loadTotal = 0;
   #loadDone = 0;
@@ -640,9 +656,18 @@ export class BrowserSession extends EventEmitter {
       timezoneId: undefined,
       dial: null,
       dropFrames: null,
+      // Abuse attribution (docs/hosting.md "Abuse attribution and response"): sessionId turns on egress
+      // marking (Via + X-Scratch-Browser-Session on every outbound request); abuseContact names where a
+      // victim reports abuse (default: env ABUSE_CONTACT, abuse.js). audit is the opt-in ABUSE_LOG writer.
+      sessionId: '',
+      abuseContact: null,
+      audit: null,
       ...opts,
     };
     this.#resolve = cachedResolver(this.#opts.resolve);
+    this.#mark = this.#opts.sessionId
+      ? { via: viaValue(this.#opts.abuseContact ?? undefined), session: String(this.#opts.sessionId) }
+      : null;
     this.W = 0;
     this.H = 0;
   }
@@ -686,6 +711,7 @@ export class BrowserSession extends EventEmitter {
           this.blockedCount++;
         },
         dial: this.#opts.dial,
+        mark: this.#mark,
       });
       await this.#proxy.listen();
       this.#context = await browser.newContext({
@@ -783,7 +809,15 @@ export class BrowserSession extends EventEmitter {
         this.blockedCount++;
         return await route.abort('blockedbyclient');
       }
-      await route.continue();
+      // Egress marking on EVERY request (this is the route that runs for top-level navigations,
+      // subresources, workers and iframes — http AND https; the FilteringProxy additionally marks the
+      // plain-HTTP hops this handler is not re-run for, i.e. redirect hops). Interception itself is
+      // already paid for by the policy check above; only the header merge is new, and only when a
+      // session id is known. The user-agent is deliberately not touched (ordinary Chromium identity).
+      const headers = this.#mark
+        ? { ...route.request().headers(), via: this.#mark.via, 'x-scratch-browser-session': this.#mark.session }
+        : undefined;
+      await route.continue(headers ? { headers } : undefined);
     } catch {
       // page closed or request already handled; make sure nothing slips through
       route.abort('blockedbyclient').catch(() => {});
