@@ -1131,20 +1131,28 @@ describe('settings menu (v1.5: quality, detail, zoom readout)', () => {
     await sleep(300);
   });
 
-  test('the Zoom readout mirrors the bar zoom control without duplicating it (and the Video row above it does not leak)', async () => {
+  test('the Zoom row has working -/+ steppers (the same z path as the bar) and a panel press never leaks to the page', async () => {
     await clickAt(cx('gear'), 24); // open the panel
     await sleep(300);
     server.cursor = server.events.length;
-    await clickAt(MINUS[0], rowY(5) + 18); // a press on the Zoom row (no steppers drawn): must do nothing
-    await sleep(300);
-    assert.equal(server.eventsSince(server.cursor, 'q', 'v', 'd', 'u').length, 0, 'the Zoom row is a readout only');
     const val = async () => region(await stage(), MX + 130, rowY(5), 130, 36);
     const v0 = await val();
+    await clickAt(MINUS[0], rowY(5) + 18); // the panel's Zoom -: 100 -> 90 (the same zoom_to pipeline the bar uses)
+    const z = await server.nextEvent((e) => e.type === 'z', 8000);
+    assert.equal(z.args[0], '90', 'the panel stepper steps through the zoom levels');
+    await sleep(300);
+    assert.equal(server.eventsSince(server.cursor, 'q', 'v', 'd', 'u').length, 0, 'a panel press never reaches the page');
+    assert.ok(diffStats(v0, await val()).mae > 1, 'the Zoom readout followed its own stepper');
+    await clickAt(PLUS[0], rowY(5) + 18); // the panel's Zoom +: 90 -> 100
+    assert.equal((await server.nextEvent((e) => e.type === 'z', 8000)).args[0], '100', 'and steps back up');
+    await sleep(300);
+    const v1 = await val();
+    assert.ok(diffStats(v0, v1).mae < 0.5, 'the readout is back at 100%');
+    server.cursor = server.events.length;
     await clickAt(cx('zin'), 24); // the BAR zoom + (the menu is still open)
     await sleep(500);
     assert.equal(server.eventsSince(server.cursor, 'z').length, 1, 'the bar control still works');
-    const v1 = await val();
-    assert.ok(diffStats(v0, v1).mae > 1, 'the menu readout followed the bar zoom (110%)');
+    assert.ok(diffStats(v1, await val()).mae > 1, 'the menu readout followed the bar zoom (110%)');
     await clickAt(MX + MW - 36 + 14, MY + 20); // close (so the next test starts from a closed panel)
     await server.nextEvent((e) => e.type === 'x', 8000);
     await sleep(500);

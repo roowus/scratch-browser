@@ -238,7 +238,7 @@ server never changes the scene size on its own (removed along with the old `?sta
 1. **Colours** -- the FLAT posterise palette size of the lossy tiers, 8..256, sent as `q,<colours>,<jpegQ>` (below).
 2. **JPEG quality** -- the JPEG capture quality, 30..95, sent in the same `q` event.
 3. **Detail** -- the SCENE size, sent as an `x,W,H` event (Small = base / 2 or Full = base).
-4. **Zoom** -- page zoom, sent as a `z,<percent>` event (a readout in the settings menu; the control stays in the bar).
+4. **Zoom** -- page zoom, sent as a `z,<percent>` event (the settings menu's Zoom row has -/+ steppers of its own, wired to the same zoom levels as the bar's zoom group).
 
 The `q` event in full:
 
@@ -261,7 +261,8 @@ The `q` event in full:
 - The settings menu (project UI): the bar's gear button opens a panel over the page area with rows of
   "<label>  <value>  -  +": **Colours** (32 / 128 / 256), **Quality** (JPEG 40 / 70 / 85), **Detail** (Small / Full),
   **Video** (Normal / Video / Low, the `v` event; the old bar Video button was folded in), and
-  **Zoom** (a readout only -- the zoom control stays in the bar and is NOT duplicated). The panel is drawn with the
+  **Zoom** (-/+ steppers of its own, stepping the same Chrome zoom levels as the bar's zoom group through the same
+  `z` event; the two stay in sync because both repaint from the project's one zoom state). The panel is drawn with the
   pen + bitmap font, ONLY when dirty (it never runs per render pass and cannot slow the loop); a drawn frame marks it
   dirty again so it repaints over the page. A press on the panel is a menu action and is never forwarded to the page.
   Closing (the red X, or Set again) asks for the page back with the standard `x` resync -- one full redraw, the same

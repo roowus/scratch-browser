@@ -1071,7 +1071,7 @@ proc mouse_poll {
 # A panel drawn over the page area with the pen + the bitmap font (docs/protocol.md "Quality settings"). Rows of
 # "<label>  <value>  -  +": Colours (the posterise palette: 32 / 128 / 256), Quality (JPEG 40 / 70 / 85), Detail (the
 # scene size presets -- the old bar's Small | Full switch lives here now), Video (normal / video / video-low, the old
-# bar's Video button), Zoom (a readout only -- the control lives in the bar and is not duplicated). A quality change
+# bar's Video button), Zoom (steppers of its own, the same zoom_to pipeline as the bar's zoom group). A quality change
 # sends `q,<colours>,<jpegQ>`; it costs the server one full redraw
 # (the picture on the canvas was posterised with the old levels). The panel is drawn ONLY when dirty, never per pass,
 # so it cannot slow the render loop; while it is open, a drawn frame marks it dirty again (the frame drew underneath).
@@ -1098,9 +1098,10 @@ proc menu_hit ux, uy {
     }
 }
 
-# One row of the panel: "<label>  <value pill>  -  +". Zoom (k = 5) is a readout: it shows the live
-# percentage while the BAR's - / + do the stepping... it steps too now (same zoom_to pipeline, see
-# menu_step 5). Audio (k = 6) is Off / On: - sets Off, + sets On, clicking the value pill toggles.
+# One row of the panel: "<label>  <value pill>  -  +". Zoom (k = 5) has steppers of its own now
+# (user request: the row steps the same zoom levels as the bar through the SAME zoom_to pipeline,
+# see menu_step 5), so it draws and behaves like every other row. Audio (k = 6) is Off / On:
+# - sets Off, + sets On, clicking the value pill toggles.
 proc menu_draw_row k {
     mry = MENU_Y + 48 + ($k - 1) * MENU_ROW;
     text MENU_X + MENU_LBL_X, mry + 10, menu_label[$k], 1, 20, 0;
@@ -1142,12 +1143,10 @@ proc menu_draw_row k {
         v = zoom_pct & "%";
     }
     text MENU_X + MENU_VAL_X + (130 - length v * 8) / 2, mry + 10, v, 1, 20, 0;
-    if $k != 5 {
-        fill MENU_X + MENU_MIN_X, mry, 36, 36, C_BTN;
-        text MENU_X + MENU_MIN_X + (36 - 8) / 2, mry + 10, "-", 1, 4, 0;
-        fill MENU_X + MENU_PLUS_X, mry, 36, 36, C_BTN;
-        text MENU_X + MENU_PLUS_X + (36 - 8) / 2, mry + 10, "+", 1, 4, 0;
-    }
+    fill MENU_X + MENU_MIN_X, mry, 36, 36, C_BTN;
+    text MENU_X + MENU_MIN_X + (36 - 8) / 2, mry + 10, "-", 1, 4, 0;
+    fill MENU_X + MENU_PLUS_X, mry, 36, 36, C_BTN;
+    text MENU_X + MENU_PLUS_X + (36 - 8) / 2, mry + 10, "+", 1, 4, 0;
 }
 
 proc draw_menu {
