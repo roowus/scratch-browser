@@ -41,9 +41,21 @@ test('arity-0 events ignore trailing junk', () => {
 });
 
 test('too few args, bad ids and unknown types are dropped', () => {
-  for (const bad of ['1,c,5', '1,c', '1,s,1,2', '1,h,1,2', '1,n', '1,t', '1,', '1', ',c,1,2', '0,b', '-3,b', 'x,b', '1.5,b', '1,zz,1', '1,,1', '1,B', ',', '1e3,b', '99999999999999999999,b']) {
+  for (const bad of ['1,s,1,2', '1,h,1,2', '1,n', '1,t', '1,', '1', ',c,1,2', '0,b', '-3,b', 'x,b', '1.5,b', '1,zz,1', '1,,1', '1,B', ',', '1e3,b', '99999999999999999999,b']) {
     assert.equal(parseEvent(bad), null, bad);
   }
+});
+
+test('the claim event: a bare `c` asks for a personal link; `c,x,y` stays the legacy click', () => {
+  assert.deepEqual(parseEvent('1,c'), ev(1, 'c'), 'no arguments = the claim (docs/claiming.md)');
+  assert.deepEqual(parseUpstream('2,b¦3,c').events, [ev(2, 'b'), ev(3, 'c')]);
+  assert.deepEqual(parseEvent('4,c,10,20'), ev(4, 'c', 10, 20), 'the legacy click keeps working');
+  assert.deepEqual(parseEvent('4,c,10.6,20.4'), ev(4, 'c', 11, 20), 'click coordinates are still clamped');
+  // a ONE-argument `c` (an old malformed click, which the parser used to drop) now parses to [x];
+  // the session ignores it (neither a claim nor a clickable pair) -- see the `c` case in live.js.
+  assert.deepEqual(parseEvent('5,c,5'), ev(5, 'c', 5));
+  assert.equal(parseEvent('5,c,abc,1'), null, 'click arguments are still validated');
+  assert.equal(parseEvent('6,c,1,2,3'), null, 'three arguments is still a broken click');
 });
 
 test('Object.prototype names are not event types', () => {

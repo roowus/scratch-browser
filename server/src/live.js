@@ -43,6 +43,10 @@ export class LiveSession {
     this.captureFailures = 0;
     this.settleMs = opts.settleMs ?? 600;
     this.log = opts.log ?? noop;
+    // The bare `c` claim event (docs/claiming.md "Claim from within the project"): index.js passes a
+    // callback when the claim gate is on; without one a bare `c` is simply ignored. Called at once
+    // (never queued behind a navigation): the ask is user-initiated and expects a prompt reply.
+    this.onClaim = opts.onClaim ?? null;
 
     this.deduper = new EventDeduper();
     this.session = null;
@@ -144,7 +148,17 @@ export class LiveSession {
     for (const ev of this.deduper.filter(parsed)) {
       if (restarted && ev.type === 'h') ev.restarted = true; // ids went back to 1: this hello is a project restart, not a keep-alive
       if (ev.type === 'a') this.#onAck(Number(ev.args[0])); // never queue acks behind slow page actions
-      else if ((ev.type === 'd' || ev.type === 'm' || ev.type === 'u' || ev.type === 'kd' || ev.type === 'ku') && this.started) this.#enqueueMouse(ev);
+      else if (ev.type === 'c' && ev.args.length === 0) {
+        // the bare `c` claim (docs/claiming.md): an already-connected project asks for a fresh personal
+        // link. Handled at once, like an ack: never queued behind a slow navigation or page action.
+        if (this.onClaim) {
+          try {
+            this.onClaim();
+          } catch (e) {
+            this.log('claim error', e?.message);
+          }
+        }
+      } else if ((ev.type === 'd' || ev.type === 'm' || ev.type === 'u' || ev.type === 'kd' || ev.type === 'ku') && this.started) this.#enqueueMouse(ev);
       else if ((ev.type === 'x' || ev.type === 'z' || ev.type === 'v' || ev.type === 'q') && this.started) this.resizeChain = this.resizeChain.then(() => this.#handle(ev)).catch((e) => this.log('event error', ev.type, e?.message)); // not behind a navigation; v/q are ordered with x/z so a mode + quality + size change applies in order
       else this.chain = this.chain.then(() => this.#handle(ev)).catch((e) => this.log('event error', ev.type, e?.message));
     }
@@ -262,6 +276,10 @@ export class LiveSession {
         return;
       }
       case 'c':
+        // `c,x,y` is the LEGACY click (docs/protocol.md). A bare `c` (the claim) never reaches here --
+        // #onEvents handles it at once -- and a one-argument `c` (an old malformed click, which the
+        // parser used to drop) is ignored rather than clicked with an undefined coordinate.
+        if (a.length !== 2) return;
         return this.session?.click(a[0], a[1]);
       case 's':
         return this.session?.scroll(a[0], a[1], a[2]);

@@ -131,6 +131,8 @@ var last_frame_t = 0;       # timer() when the last frame was drawn (keep-alive)
 var tw_ok = 0;
 var fallback = 0;
 var fb_st = "";             # the status line already drawn on the fallback screen (it updates live)
+var my_link = "";           # the personal link the server minted for us (☁ link, docs/claiming.md); a cloud
+                            # value AND this copy survive reconnects and green flags, so it keeps showing
 var chrome_dirty = 1;
 var field_dirty = 0;
 var shown_st = 0;
@@ -568,6 +570,25 @@ proc draw_fb_status {
     if not (st == "" or st == "0" or st == "waiting for the project...") {
         text_center 440, st, 1;
     }
+    draw_claim_lines;
+}
+
+# The claim lines UNDER the live status on the (TurboWarp) fallback screen, docs/claiming.md "Claim from
+# within the project": the hint appears while the server's own status says every slot is taken, and the
+# personal link (☁ link, copied into my_link) shows once one was minted -- the cloud value and this copy
+# both survive reconnects and green flags, so a link claimed earlier keeps being offered. Fills its band
+# first: previous lines have to be erased. While a link is on screen the URL field shows it too (the
+# server answers the `c` event on ☁ st as well), for the moments the project is already connected.
+proc draw_claim_lines {
+    if tw_ok == 1 and demo_mode == 0 {      # the Scratch instructions screen and the demo tour own their own pixels
+        fill -10, 466, STAGE_W + 20, 78, C_FALLBACK;
+        if "full" in st or "busy" in st {
+            text_center 488, "press C to claim a session", 1;
+        }
+        if my_link != "" and my_link != "0" {
+            text 12, 520, "your link: " & my_link, 1, 116, 0;
+        }
+    }
 }
 
 # ------------------------------------------ demo mode (docs/demo-mode.md) --------------------------------
@@ -900,6 +921,12 @@ onflag {
         if fallback == 1 and fb_st != st {
             fb_st = st;
             draw_fb_status;         # the server said something new while we wait ("server full", "loading 40% ...")
+        }
+        if link != my_link {
+            my_link = link;         # the server minted (or refreshed) our personal link (☁ link, docs/claiming.md)
+            if fallback == 1 {
+                draw_claim_lines;   # show it under the status (when connected, the URL field shows st instead)
+            }
         }
         mouse_poll;
         key_poll;
@@ -1505,7 +1532,15 @@ proc key_poll {
         }
         st = key_dn[i] + 0;
         if now == 1 and st == 0 {
-            if key_pressed("control") {
+            if fallback == 1 and demo_mode == 0 and nm == "c" {
+                # CLAIM (docs/claiming.md "Claim from within the project"): on the fallback screen C asks the
+                # server for a fresh personal link instead of becoming a page key. key_dn = 2 so the release
+                # sends no ku, and the `c` hat's on_key does nothing on the fallback screen either -- exactly
+                # one `c` event per press. The ask rides the rolling event list, so it also fires on the
+                # connection that finally admits us if the server is still full right now.
+                key_dn[i] = 2;
+                send_event "c";
+            } elif key_pressed("control") {
                 key_dn[i] = 2;      # Ctrl+key is ignored, as in on_key
             } elif key_pressed("shift") and nm != "shift" {
                 key_dn[i] = 2;      # a shifted press is ONE k,<upper> press from the hat, no kd / ku for the bare key

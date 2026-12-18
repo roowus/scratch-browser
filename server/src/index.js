@@ -11,6 +11,8 @@
 //        VIDEO_AUTO (REMOVED: quality is the user's choice only -- the Video button and the settings menu; see docs/video-mode.md),
 //        CLAIMS=1 (host it for strangers: a /claim page hands out personal /play/<token> links and only tokened
 //        connections get a session; CLAIM_TTL_HOURS 2, CLAIM_GRACE_SECONDS 60, CLAIM_RESERVE 0 -- docs/claiming.md),
+//        PUBLIC_URL (optional; with CLAIMS=1 the scheme+host for the personal links the `c` event mints from inside
+//        a connected project, e.g. https://browser.example.com -- default: the connection's Host header),
 //        HEAP_MB (default 1536, 0 = off): the per-page JS heap budget in MB. The page's V8 cap is 1.25x this; the watchdog
 //        closes the session gracefully when the heap passes it. Raise for media (YouTube grows past 768 MB in a long watch),
 //        size MAX_SESSIONS to the container: ~MAX_SESSIONS x (1.25 x HEAP_MB + ~0.7 GB), see server/src/session.js heapMb()),
@@ -24,7 +26,7 @@
 
 import { fileURLToPath } from 'node:url';
 import { startCloudServer } from './cloud.js';
-import { admitConnection, createClaimHandler, createClaimStore } from './claim.js';
+import { admitConnection, claimFromProject, createClaimHandler, createClaimStore } from './claim.js';
 import { LiveSession } from './live.js';
 import { createPlayerHandler } from './player.js';
 import { BrowserSession, closeBrowser, heapMb } from './session.js';
@@ -52,6 +54,9 @@ const audioEnabled = process.env.AUDIO === '1';
 // CLAIMS=1 turns the server into the public website: /claim hands out personal /play/<token>
 // links and only tokened connections get a session.
 const claimsEnabled = process.env.CLAIMS === '1';
+// Scheme + host for the personal links minted from inside a connected project (the `c` event,
+// docs/claiming.md); default: the connection's Host header (see linkBaseUrl in server/src/claim.js).
+const publicUrl = process.env.PUBLIC_URL;
 const claimStore = claimsEnabled
   ? createClaimStore({
       capacity: Math.max(0, maxSessions - Number(process.env.CLAIM_RESERVE ?? 0)),
@@ -84,9 +89,15 @@ const server = await startCloudServer({
     const id = Math.random().toString(36).slice(2, 7);
     console.log(`[${id}] connected (${active}/${maxSessions})`);
     const log = verbose ? (...a) => console.log(`[${id}]`, ...a) : undefined;
+    // The `c` claim event (docs/claiming.md "Claim from within the project"): a connected project asks
+    // for a fresh personal link to share. Only with the claim gate on; without it a bare `c` is ignored.
+    const onClaim = claimStore
+      ? () => claimFromProject(claimStore, conn, conn.request, { publicUrl, log: (m) => console.log(`[${id}] ${m}`) })
+      : undefined;
     const live = new LiveSession(conn, {
       startUrl,
       settleMs,
+      onClaim,
       ...(audio ? { makeSession: audioCaptureMakeSession(BrowserSession, audio.hub, id, log) } : {}),
       sessionOptions: { allowPrivateNetworks, screencast, screencastMinFrameMs },
       log,

@@ -10,7 +10,7 @@ import { once, EventEmitter } from 'node:events';
 import { WebSocket } from 'ws';
 import { startCloudServer } from '../src/cloud.js';
 import { LiveSession } from '../src/live.js';
-import { createClaimStore, createClaimHandler, admitConnection, mintToken, TOKEN_BYTES } from '../src/claim.js';
+import { claimFromProject, createClaimStore, createClaimHandler, admitConnection, linkBaseUrl, mintToken, TOKEN_BYTES } from '../src/claim.js';
 import { createPlayerHandler, renderPlayer } from '../src/player.js';
 
 // A tiny fake clock for the pure store tests; integration tests just use short real times.
@@ -177,7 +177,12 @@ function harness({ capacity = 1, ttlMs = 3_600_000, graceMs = 60_000, closeDelay
     onConnection: (conn) => {
       if (!admitConnection(store, conn, { closeDelayMs })) return;
       state.admits++;
-      state.live = new LiveSession(conn, { makeSession: () => fake, settleMs: 0 });
+      state.live = new LiveSession(conn, {
+        makeSession: () => fake,
+        settleMs: 0,
+        // the `c` claim wiring, exactly as index.js does it (docs/claiming.md "Claim from within the project")
+        onClaim: () => claimFromProject(store, conn, conn.request, { publicUrl: state.publicUrl }),
+      });
     },
   });
   return serverP.then((server) => ({
@@ -401,4 +406,81 @@ test('renderPlayer with a token produces a working wss expression that carries i
   assert.ok(!out.includes('__CLOUD_HOST__'));
   assert.ok(out.includes('+ "/?t=abc_123"'), 'appended to the location-based expression');
   assert.ok(out.includes('location.host'));
+});
+
+// --- the `c` event: claiming from WITHIN a connected project (docs/claiming.md) ---
+
+test('claimFromProject: a connected project gets a fresh full link on ☁ link AND the status channel', () => {
+  const store = createClaimStore({ capacity: 2 });
+  const sent = [];
+  const conn = { send: (updates) => sent.push(updates) };
+  const link = claimFromProject(store, conn, { headers: { host: 'browser.example.com' } });
+  assert.match(link, /^http:\/\/browser\.example\.com\/play\/[A-Za-z0-9_-]+$/, 'scheme + host from the Host header');
+  assert.deepEqual(sent, [[['☁ link', link], ['☁ st', `your link: ${link}`]]], 'both replies in one frame, link variable first');
+});
+
+test('linkBaseUrl: PUBLIC_URL wins (trailing slash trimmed); x-forwarded-proto is honoured; no host -> null', () => {
+  assert.equal(linkBaseUrl({ headers: { host: 'internal:9080' } }, 'https://browser.example.com/'), 'https://browser.example.com');
+  assert.equal(linkBaseUrl({ headers: { host: 'internal:9080', 'x-forwarded-proto': 'https' } }, undefined), 'https://internal:9080');
+  assert.equal(linkBaseUrl({ headers: { host: 'h', 'x-forwarded-proto': 'https, http' } }, undefined), 'https://h');
+  assert.equal(linkBaseUrl({ headers: { host: 'h' } }, undefined), 'http://h', 'a plain local connection is http');
+  assert.equal(linkBaseUrl({}, undefined), null);
+});
+
+test('claimFromProject: a full store answers with the honest busy status instead, and mints nothing', () => {
+  const store = createClaimStore({ capacity: 1 });
+  store.use(store.allocate().token, {}); // the only slot is live (our own connection's token)
+  const sent = [];
+  const conn = { send: (updates) => sent.push(updates) };
+  assert.equal(claimFromProject(store, conn, { headers: { host: 'x' } }), null);
+  assert.equal(sent.length, 1, 'one reply frame');
+  assert.equal(sent[0].length, 1, 'no ☁ link when there is no slot');
+  assert.match(sent[0][0][0], /☁ st/);
+  assert.match(sent[0][0][1], /all sessions are busy right now/);
+  assert.match(sent[0][0][1], /try again in ~\d+ s/);
+});
+
+test('the `c` event from a connected project mints a fresh link over the cloud connection', async () => {
+  const h = await harness({ capacity: 2 });
+  try {
+    const token = h.store.allocate().token;
+    const ws = new WebSocket(h.wsUrl(token));
+    const messages = [];
+    ws.on('message', (d) => messages.push(...d.toString().split('\n').filter(Boolean)));
+    await once(ws, 'open');
+    ws.send(JSON.stringify({ method: 'handshake', project_id: '1', user: 'visitor' }) + '\n');
+    ws.send(JSON.stringify({ method: 'set', name: '☁ ev', value: '1,c' }) + '\n'); // the bare claim
+    await until(() => messages.some((m) => m.includes('☁ link')));
+    const linkLine = messages.map((m) => JSON.parse(m)).find((m) => m.name === '☁ link');
+    assert.match(
+      linkLine.value,
+      /^http:\/\/127\.0\.0\.1:\d+\/play\/[A-Za-z0-9_-]+$/,
+      'a FULL personal url, built from the connection Host header',
+    );
+    assert.notEqual(linkLine.value, `/play/${token}`, 'a FRESH token, not the connected project\'s own');
+    const status = messages.map((m) => JSON.parse(m)).find((m) => m.name === '☁ st' && m.value.startsWith('your link: '));
+    assert.equal(status.value, `your link: ${linkLine.value}`, 'the status channel shows the link in the URL field');
+    ws.close();
+  } finally {
+    await h.close();
+  }
+});
+
+test('the `c` event when every slot is taken answers with the busy status and mints nothing', async () => {
+  const h = await harness({ capacity: 1 });
+  try {
+    const token = h.store.allocate().token;
+    const ws = new WebSocket(h.wsUrl(token)); // our own connection holds the only slot
+    const messages = [];
+    ws.on('message', (d) => messages.push(...d.toString().split('\n').filter(Boolean)));
+    await once(ws, 'open');
+    ws.send(JSON.stringify({ method: 'handshake', project_id: '1', user: 'visitor' }) + '\n');
+    ws.send(JSON.stringify({ method: 'set', name: '☁ ev', value: '1,c' }) + '\n');
+    await until(() => messages.some((m) => m.includes('all sessions are busy right now')));
+    assert.equal(messages.some((m) => m.includes('☁ link')), false, 'no link variable when there is no slot');
+    assert.equal(h.store.stats().held, 1, 'no token was minted: only our own connection\'s exists');
+    ws.close();
+  } finally {
+    await h.close();
+  }
 });

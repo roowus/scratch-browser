@@ -158,6 +158,48 @@ export function admitConnection(store, conn, { closeDelayMs = 2000, log = undefi
   return false;
 }
 
+/**
+ * Scheme + host for building FULL /play/<token> URLs (the `c` claim event replies with a link the
+ * user can copy on another device, so a bare path is not enough). PUBLIC_URL wins when set (a hosted
+ * deployment knows its own name; behind a TLS proxy the request's Host header is only local).
+ * Otherwise the connection's Host header, honouring x-forwarded-proto. null = no host is known and
+ * the caller falls back to a path-only link.
+ */
+export function linkBaseUrl(request, publicUrl) {
+  if (publicUrl) return String(publicUrl).replace(/\/+$/, '');
+  try {
+    const host = request?.headers?.host;
+    if (host) {
+      const proto = String(request?.headers?.['x-forwarded-proto'] ?? 'http').split(',')[0].trim() || 'http';
+      return `${proto}://${host}`;
+    }
+  } catch {
+    /* a malformed request is no reason to crash */
+  }
+  return null;
+}
+
+/**
+ * The `c` event (docs/claiming.md "Claim from within the project"): an ALREADY-CONNECTED project asks
+ * for a FRESH personal link it can share with another device or person (a connected project always
+ * holds a slot; a refused one is answered the moment a later reconnect is admitted -- the project's
+ * rolling event list keeps the ask alive across TurboWarp's reconnects). Capacity is respected: when
+ * no slot is free the reply is an honest status instead, and no token is minted. The link travels on
+ * the new `☁ link` cloud variable AND on the existing status channel (`☁ st`, so it shows in the
+ * project's URL field without any new UI); returns the link, or null when it was refused.
+ */
+export function claimFromProject(store, conn, request, { publicUrl, log = undefined } = {}) {
+  const verdict = store.allocate();
+  if (!verdict.ok) {
+    conn.send([['☁ st', `all sessions are busy right now - try again in ~${Math.max(1, Math.round(verdict.retryMs / 1000))} s`]]);
+    return null;
+  }
+  const link = `${linkBaseUrl(request, publicUrl) ?? ''}/play/${verdict.token}`;
+  conn.send([['☁ link', link], ['☁ st', `your link: ${link}`]]);
+  log?.(`minted a personal link from inside the project (${store.stats().active}/${store.stats().capacity} slots busy)`);
+  return link;
+}
+
 const HEAD = (title) => `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${title}</title>

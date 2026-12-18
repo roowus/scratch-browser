@@ -5,7 +5,11 @@ costumes "blank.svg";
 #   ev                  : project -> server (named `ev` because `in` is a goboscript keyword)
 #   evk                 : project -> server, ONLY the key down / up events (kd / ku) in their own rolling list,
 #                         so a burst of other events can never evict a `ku` and leave a key stuck down
-# Scratch allows 10 cloud variables per project; this is 7 (the ring can grow to 6 slots).
+#   link                : server -> project, the personal /play/<token> URL minted by the `c` claim event
+#                         (docs/claiming.md "Claim from within the project"). The project copies it into
+#                         `my_link` and shows it on the fallback screen; cloud values survive reconnects
+#                         and green flags, so the link keeps showing until a fresh claim replaces it.
+# Scratch allows 10 cloud variables per project; this is 8 (the ring can grow to 6 slots).
 cloud f0;
 cloud f1;
 cloud f2;
@@ -13,6 +17,7 @@ cloud seq;
 cloud ev;
 cloud evk;
 cloud st;
+cloud link;
 
 # "when stage clicked" is event driven, so very short clicks are never missed (polling mouse_down() can miss them). It handles the
 # chrome bar buttons and is the fallback for page clicks the render loop's mouse poll missed; drags are polled (docs/project-ui.md).

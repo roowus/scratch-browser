@@ -1027,6 +1027,47 @@ describe('fallback', () => {
       await player.context.close();
     }
   });
+
+  test('(i) the full fallback screen offers the C claim: C sends a bare c, and ☁ link shows as "your link: ..." (docs/claiming.md)', async () => {
+    // a server that never sends a frame: the project stays on the fallback screen, like a full server
+    const server = new FakeServer({ autoFrame: false });
+    await server.start();
+    const player = await openPlayer(browser, sb3, server.port);
+    try {
+      await server.waitFor(() => server.connections >= 1, 15000, 'cloud connection');
+      await sleep(7500); // > FALLBACK_SECS: the fallback screen is up
+      server.setStatus('server full (4/4 sessions in use)');
+      await sleep(400);
+      let s = await readStage(player.canvas);
+      save('fallback-claim.png', s.png);
+      let dark = 0;
+      for (let y = 486; y < 506; y++) for (let x = 350; x < 610; x++) if (s.data[(y * STAGE_W + x) * 3] < 100) dark++;
+      assert.ok(dark > 50, `the "press C to claim a session" hint is drawn under the status (${dark} dark pixels)`);
+      server.cursor = server.events.length;
+      // HOLD the key briefly: the claim fires from the render loop's key poll (key_pressed edges), which
+      // can miss a press that is down and up between two passes (same reason the kd/ku tests hold keys)
+      await player.page.keyboard.down('c');
+      await sleep(300);
+      await player.page.keyboard.up('c');
+      await sleep(600);
+      const claim = server.eventsSince(server.cursor, 'c');
+      assert.equal(claim.length, 1, 'exactly one claim event per press');
+      assert.deepEqual(claim[0].args, [], 'the BARE c (no arguments): the claim, not the legacy click');
+      assert.equal(server.eventsSince(server.cursor, 'kd', 'ku').length, 0, 'C on the fallback screen sends no kd/ku');
+      // the server answers (here: the fake pushes what claimFromProject would): the link shows up
+      const link = 'https://browser.example.com/play/AbCdEfGhIjKlMnOpQrStUv';
+      server.conn.send([['☁ link', link], ['☁ st', `your link: ${link}`]]);
+      await sleep(600);
+      s = await readStage(player.canvas);
+      save('fallback-link.png', s.png);
+      dark = 0;
+      for (let y = 518; y < 538; y++) for (let x = 12; x < 470; x++) if (s.data[(y * STAGE_W + x) * 3] < 100) dark++;
+      assert.ok(dark > 200, `the "your link: <link>" line is drawn (${dark} dark pixels)`);
+    } finally {
+      await player.context.close();
+      await server.stop();
+    }
+  });
 });
 
 describe('settings menu (v1.5: quality, detail, zoom readout)', () => {

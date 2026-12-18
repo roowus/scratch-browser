@@ -32,9 +32,13 @@ export const EVENT_TYPES = {
   ],
   a: [{ name: 'seq', kind: INT, min: 0, max: 2 ** 31 - 1 }],
   n: [{ name: 'url', kind: STR }],
+  // claim (docs/claiming.md "Claim from within the project"): a BARE `c` (no arguments) asks the server
+  // for a fresh personal /play/<token> link over the cloud connection. `c,x,y` stays the LEGACY click
+  // (= d then u at once); the session tells the two apart by arity (0 args = claim, 2 = click) and
+  // ignores anything in between (an old malformed click).
   c: [
-    { name: 'x', kind: INT, min: -9999, max: 9999 },
-    { name: 'y', kind: INT, min: -9999, max: 9999 },
+    { name: 'x', kind: INT, min: -9999, max: 9999, optional: true },
+    { name: 'y', kind: INT, min: -9999, max: 9999, optional: true },
   ],
   s: [
     { name: 'x', kind: INT, min: -9999, max: 9999 },
