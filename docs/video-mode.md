@@ -16,11 +16,12 @@
 > `server/src/session.js` (`captureFormat`/`jpegQuality` for BOTH the screencast and captureScreenshot paths;
 > `setCaptureFormat()` restarts the stream), `server/src/live.js` (a `frameTransform` hook applied before the diff,
 > `sent` stores the TRANSFORMED picture, a `v,<mode>` event that forces a drained full resync), the
-> project's **Video** toggle button (`scratch/browser/main.gs`), and docs/protocol.md "Video mode (v1.4)".
+> project's **Video row** in the settings panel (`scratch/browser/main.gs`; originally a Video toggle button in the
+> chrome bar, moved into the panel), and docs/protocol.md "Video mode (v1.4)".
 > Differences from the patch outline below: (1) the half-res scene size is driven by the PROJECT through the existing
-> `x` path (like the Small switch) — the server has no second scaling path; (2) mode 1 ("video") keeps the current scene
+> `x` path (like the Detail row / the old Small switch) — the server has no second scaling path; (2) mode 1 ("video") keeps the current scene
 > size and only changes the capture format + transform; (3) the AUTO policy (below) was REMOVED: quality changes only
-> when the user acts (the Video button or the settings menu's `q` event) — there is no server-side auto switching and
+> when the user acts (the Video row or the settings menu's `q` event) — there is no server-side auto switching and
 > no `videoAuto` option any more. The measured numbers below are unchanged.
 
 The user reports buffering/stutter on video and 3D-heavy pages. Root cause, measured: on

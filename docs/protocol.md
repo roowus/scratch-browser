@@ -183,8 +183,8 @@ docs/view-model.md):
 - Order and races: the server applies a view change atomically (see docs/view-model.md: generation counter, never trust a screenshot of
   the wrong size, a same-size zoom change must not be mistaken for a stale capture). Any change of resolution or zoom produces a full frame
   (flags bit0). Scroll deltas `s,x,y,dy` stay in scene px and are converted with scrollSceneToCss.
-- Project UI: Small/Full is a two-segment switch with the ACTIVE size filled (clicking the active segment does nothing), and a zoom
-  group `-` `<percent>` `+` (click the percent to reset to 100).
+- Project UI: the scene size (Small/Full) is the settings panel's **Detail** row (the old two-segment bar switch was
+  removed), and a zoom group `-` `<percent>` `+` in the bar (click the percent to reset to 100).
 
 ## Key input (v1.3)
 
@@ -214,7 +214,7 @@ the server produces them.
     normal; ~17k strokes / ~208k digits per frame (~3 updates/s), text still readable.
   - **2 = video-low**: half-resolution (base/2) JPEG q70 + posterise. ~12k strokes / ~150k digits (~4.3 updates/s);
     blurry text. This is the ONLY tier that changes the scene size, and it does so through the EXISTING `x` path: the
-    project switches to the Small resolution (like the Small switch) and sends `x,480,336,last`; the server does NOT
+    project switches to the Small resolution (the Detail row's Small preset path) and sends `x,480,336,last`; the server does NOT
     have a second scaling path.
 - A mode change is a FULL-FRAME RESYNC (`flags` bit0): the receiver's canvas holds a picture made of the old mode's
   pixels, so the new mode's diff is only valid against a picture encoded the same way. The server drains the send queue
@@ -237,8 +237,7 @@ server never changes the scene size on its own (removed along with the old `?sta
 
 1. **Colours** -- the FLAT posterise palette size of the lossy tiers, 8..256, sent as `q,<colours>,<jpegQ>` (below).
 2. **JPEG quality** -- the JPEG capture quality, 30..95, sent in the same `q` event.
-3. **Detail** -- the SCENE size, sent as an `x,W,H` event (Small = base / 2 or Full = base; the same path as the
-   bar's Small | Full switch).
+3. **Detail** -- the SCENE size, sent as an `x,W,H` event (Small = base / 2 or Full = base).
 4. **Zoom** -- page zoom, sent as a `z,<percent>` event (a readout in the settings menu; the control stays in the bar).
 
 The `q` event in full:
@@ -259,8 +258,9 @@ The `q` event in full:
 - A `q` change WHILE A LOSSY TIER IS ACTIVE costs ONE FULL REDRAW (like a `v` change): the canvas holds a picture
   posterised with the OLD levels, so the diff is only valid after a FLAG_CLEAR resync. The menu should send `q` once
   per adjustment, not continuously.
-- The settings menu (project UI): the bar's **Set** button opens a panel over the page area with rows of
+- The settings menu (project UI): the bar's gear button opens a panel over the page area with rows of
   "<label>  <value>  -  +": **Colours** (32 / 128 / 256), **Quality** (JPEG 40 / 70 / 85), **Detail** (Small / Full),
+  **Video** (Normal / Video / Low, the `v` event; the old bar Video button was folded in), and
   **Zoom** (a readout only -- the zoom control stays in the bar and is NOT duplicated). The panel is drawn with the
   pen + bitmap font, ONLY when dirty (it never runs per render pass and cannot slow the loop); a drawn frame marks it
   dirty again so it repaints over the page. A press on the panel is a menu action and is never forwarded to the page.
@@ -269,7 +269,7 @@ The `q` event in full:
   page key).
 
 - **DETAIL / stage resolution (v1.5).** The Detail row chooses the SCENE size the project requests live (the same `x`
-  path as the bar's Small | Full switch, which remain as shortcuts): 960x672 (k = 1) and 480x336 (k = 2). Sizes
+  path; it is the single size control since the bar switch was removed): 960x672 (k = 1) and 480x336 (k = 2). Sizes
   between them were MEASURED AND REJECTED: k = 1.5 (640x448) leaves ~25% of stage pixels badly wrong (the trimmed
   pen cannot evenly cover a 1.5-unit scene grid; the same failure class as k = 4/3 and 2/3, docs/calibration.md), so
   only k = 1 and k = 2 ship. A TRUE resolution increase (more pixels than the k = 1 scene) is NOT a live setting: it

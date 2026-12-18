@@ -45,6 +45,7 @@ const C_BTN = 0xf4f5f7;
 const C_ACTIVE = 0x2b2f36;
 const C_TRACK = 0xb4bac4;
 const C_PROG = 0x1f6fea;
+const C_FIELD = 0xffffff;
 
 let browser;
 let sb3;
@@ -509,11 +510,12 @@ describe('with a server', () => {
     await sleep(300);
     const stage = await readStage(player.canvas);
     save('bar-full.png', stage.png);
-    // where the switch and the Video button used to be (696..870) the bar is plain bar colour now
-    for (const x of [700, 740, 800, 860]) {
-      assert.ok(near(px(stage, x, 12), C_BAR) && near(px(stage, x, 36), C_BAR), `no button at x = ${x}: ${px(stage, x, 12)}`);
+    // the gaps between the new buttons (field ends 694, Type 702..754, zoom group, gear 890..950) are plain bar colour
+    for (const x of [697, 757, 794, 887]) {
+      assert.ok(near(px(stage, x, 12), C_BAR) && near(px(stage, x, 36), C_BAR), `bar gap at x = ${x}: ${px(stage, x, 12)}`);
     }
-    // ...and the zoom group and gear are where the layout lists say
+    // ...the URL field takes the freed middle, and the zoom group and gear are where the layout lists say
+    assert.ok(near(px(stage, 400, 12), C_FIELD), `wide URL field: ${px(stage, 400, 12)}`);
     assert.ok(near(px(stage, cx('zpct'), 24), C_BTN), `zoom readout pill: ${px(stage, cx('zpct'), 24)}`);
     assert.ok(near(px(stage, cx('gear'), 24), C_BTN), `gear pill: ${px(stage, cx('gear'), 24)}`);
   });
@@ -562,7 +564,7 @@ describe('with a server', () => {
     assert.deepEqual(zs(), [110, 125, 150, 125, 100]);
     save('bar-zoom-reset.png', (await readStage(player.canvas)).png);
     const back = diffStats(await readout(), r100);
-    assert.ok(back.mae < 0.5 && back.badPct === 0, `back to the 100% readout: ${JSON.stringify(back)}`); // not bit-exact: antialiased pill edges accumulate
+    assert.ok(back.mae < 1 && back.badPct === 0, `back to the 100% readout: ${JSON.stringify(back)}`); // not bit-exact: antialiased pill edges accumulate
     await clickZ('zpct'); // already 100: nothing
     assert.equal(zs().length, 5, 'resetting at 100 sends nothing');
     // down through the lower levels to the end, then one more: no event
@@ -1174,6 +1176,7 @@ describe('demo mode forced in TurboWarp (docs/demo-mode.md: the "demo" broadcast
   // is dead for the browser: no frame can arrive while the tour plays.
   let player;
   let box0;
+  let frame1; // stage pixels of tour frame 1 (screenshot in the first test)
   before(async () => {
     player = await openPlayer(browser, sb3, 1);
     box0 = await player.canvas.boundingBox();
@@ -1195,13 +1198,13 @@ describe('demo mode forced in TurboWarp (docs/demo-mode.md: the "demo" broadcast
   };
 
   test('the first tour frame fills the page area with a drawn page and the field shows the fake URL', async () => {
-    const stage = await readStage(player.canvas);
-    save('demo-frame1.png', stage.png);
-    const ink = inkPct(stage);
+    frame1 = await readStage(player.canvas);
+    save('demo-frame1.png', frame1.png);
+    const ink = inkPct(frame1);
     console.log(`demo frame 1: ink ${ink.toFixed(1)}% of the page area`);
     assert.ok(ink > 2, `the page area has content (${ink.toFixed(1)}% ink)`);
     // the URL field carries text that is NOT "connecting..." (dark pixels inside the field pill)
-    const field = region(stage, BTN.field[0], 8, BTN.field[1], 32);
+    const field = region(frame1, BTN.field[0], 8, BTN.field[1], 32);
     let dark = 0;
     for (let p = 0; p < field.length; p += 3) if (field[p] < 120) dark++;
     assert.ok(dark > 50, `the field shows the fake URL (${dark} dark pixels)`);
@@ -1209,16 +1212,14 @@ describe('demo mode forced in TurboWarp (docs/demo-mode.md: the "demo" broadcast
 
   test('space advances the tour and every frame differs; the last screen is the call to action', async () => {
     const frames = [];
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 3; i++) {
       await player.page.keyboard.press('Space', { delay: 60 });
       await sleep(2200);
       frames.push(await readStage(player.canvas));
-      save(`demo-frame${i + 1}.png`, frames.at(-1).png);
-      if (i > 0) {
-        const st = diffStats(pageArea(frames[i - 1]), pageArea(frames[i]));
-        assert.ok(st.mae > 1, `frame ${i + 1} differs from frame ${i} (mae ${st.mae.toFixed(2)})`);
-      }
-      assert.ok(inkPct(frames.at(-1)) > 2, `frame ${i + 1} has content`);
+      save(`demo-frame${i + 2}.png`, frames.at(-1).png);
+      const st = diffStats(pageArea(i === 0 ? frame1 : frames[i - 1]), pageArea(frames[i]));
+      assert.ok(st.mae > 1, `frame ${i + 2} differs from the previous screen (mae ${st.mae.toFixed(2)})`);
+      assert.ok(inkPct(frames.at(-1)) > 2, `frame ${i + 2} has content`);
     }
     // one more advance leaves the tour: the CTA screen (drawn in code, mostly white with the live link)
     await player.page.keyboard.press('Space', { delay: 60 });

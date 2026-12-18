@@ -62,7 +62,7 @@ proc tunables {
     MENU_X = 270;
     MENU_Y = 120;
     MENU_W = 420;
-    MENU_H = 272;           # 40 title + 5 rows x 44 + 12 margin (Colours, Quality, Detail, Video, Zoom)
+    MENU_H = 316;           # 40 title + 6 rows x 44 + 12 margin (Colours, Quality, Detail, Video, Zoom, Audio)
     MENU_ROW = 44;          # row pitch (each row's controls are 36 high)
     MENU_LBL_X = 16;        # label offset inside the panel
     MENU_VAL_X = 130;       # value pill offset inside the panel, 130 wide
@@ -156,7 +156,7 @@ list det_lv = [480, 960];
 var det_i = 2;                      # index into det_lv (Full)
 var detail_manual = 0;              # 1 once the user picked a Detail size by hand (project-side note only: the server
                                     # detects a manual pick from the `x` event itself, no protocol field needed)
-list menu_label = ["Colours", "Quality", "Detail", "Video", "Zoom"];
+list menu_label = ["Colours", "Quality", "Detail", "Video", "Zoom", "Audio"];
 var menu_open = 0;          # 1 while the settings panel is up
 var menu_dirty = 0;         # the panel is redrawn only when this is set (like the chrome bar)
 var menu_mx0 = 0;           # the panel's rectangle in SCENE px (clip window while the menu is open)
@@ -165,6 +165,7 @@ var menu_my0 = 0;
 var menu_my1 = 0;
 var run_w = 0;              # the clipped width of the run currently being drawn
 var menu_in = 0;            # result of menu_hit
+var audio_on = 0;           # the Audio setting: 0 = off, 1 = on (the extension connects on au,1)
 var mry = 0;                # y of the menu row being drawn / hit-tested
 # mouse polling (mouse_poll)
 var m_down = 0;             # mouse_down() at the previous poll
@@ -761,6 +762,7 @@ onflag {
     video_mode = 0;         # a restart goes back to normal mode (the server resets its own video mode on a restarted `h`)
     menu_open = 0;          # the settings panel starts closed; the quality settings go back to the v1.4 recipe
     menu_dirty = 0;
+    audio_on = 0;           # a restart starts with audio off (the extension sees au,0 and stops)
     colours_i = 3;          # 256 colours = full (no posterise in normal mode)
     jpegq_i = 2;            # JPEG q70
     det_i = 2;              # Full
@@ -1080,6 +1082,8 @@ proc menu_draw_row k {
         } elif video_mode == 2 {
             v = "Low";
         }
+    } elif $k == 6 {
+        v = audio_on;
     } else {
         v = zoom_pct & "%";
     }
@@ -1106,6 +1110,7 @@ proc draw_menu {
     menu_draw_row 3;
     menu_draw_row 4;
     menu_draw_row 5;
+    menu_draw_row 6;
 }
 
 # A press inside the panel (menu_hit first). Every action repaints the row (menu_dirty), so the press can land on the
@@ -1118,7 +1123,7 @@ proc menu_click ux, uy {
     } else {
         mry = MENU_Y + 48;
         local k = 1;
-        repeat 4 {
+        repeat 5 {
             if $uy >= mry and $uy < mry + 36 {
                 if $ux >= MENU_X + MENU_MIN_X and $ux < MENU_X + MENU_MIN_X + 36 {
                     menu_step k, 0 - 1;
@@ -1235,6 +1240,12 @@ proc menu_step k, d {
             m = 2;
         }
         video_set m;
+    } elif $k == 6 {
+        # Audio (docs/audio-impl.md): Off/On; the Browser Audio extension (baked into the packaged player) watches
+        # the event list for au,1 / au,0 and connects to the server's /audio side channel by itself.
+        audio_on = 1 - audio_on;
+        send_event "au," & audio_on;
+        menu_dirty = 1;
     }
 }
 
