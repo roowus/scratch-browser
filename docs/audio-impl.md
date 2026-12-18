@@ -34,6 +34,27 @@ one-user deployment); `/audio?session=<id>` selects a specific one, and an unkno
 (repeatable; embeds the JS as a data: URL in the sb3's `extensionURLs`, which the packaged player
 loads unsandboxed — verified: the extension registers in the generated player with no page errors).
 
+## Running on turbowarp.org by Scratch ID (the `?extension=` link, and its limit)
+
+The share links minted by the claim system point at turbowarp.org **by ID**
+(`turbowarp.org/1452639247?cloud_host=...`), and a project saved on scratch.mit.edu cannot carry
+custom extensions (Scratch's editor strips them on save) — so such a link loads the project
+extension-less: no AudioContext, no tab-audio indicator, the settings panel says "No ext". The
+server therefore serves the extension files itself at `/ext/audio-extension.js` and
+`/ext/clipboard-extension.js` (GET + HEAD, `text/javascript`, `Access-Control-Allow-Origin: *`;
+server/src/ext.js, served by the player handler — deploy/Dockerfile bakes them into the image),
+and every minted TurboWarp link (`☁ l2`) appends TurboWarp's `extension=` URL parameter **once per
+extension URL** (docs/claiming.md "TurboWarp link syntax, and the sandbox caveat (measured)").
+
+The measured limit: TurboWarp loads URL-parameter extensions UNSANDBOXED only from
+`https://extensions.turbowarp.org/` or `http://localhost:8000/` — everything else runs in the
+sandbox with no prompt and no opt-in, where `Scratch.extensions.unsandboxed` is false and there is
+no VM access. Both extensions refuse the sandbox and throw, so on turbowarp.org by-id the audio
+extension does not load today (console error; the project runs on, settings panel still "No ext").
+Unsandboxed audio therefore still requires the packaged player or TurboWarp Desktop. If TurboWarp
+widens the rule (or a self-built TurboWarp adds our domain to `isTrustedExtension`), the existing
+links start working unchanged — the serving side is ready.
+
 ## Self-trigger protocol (proposed rows for `docs/protocol.md` — the extension now needs NO block calls)
 
 **The problem:** goboscript CANNOT emit calls to extension blocks (verified: `error: unrecognized

@@ -41,6 +41,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY --from=deps /app/server/node_modules server/node_modules
 COPY server/src server/src
+COPY scratch/audio/audio-extension.js scratch/audio/audio-extension.js
+COPY scratch/clip/clipboard-extension.js scratch/clip/clipboard-extension.js
 COPY player/browser.html player/browser.html
 COPY player/bench.html player/bench.html
 
