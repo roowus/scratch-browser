@@ -7,6 +7,11 @@
 //
 // usage: node tools/package/package.mjs --sb3 scratch/browser/browser.sb3 --out /tmp/browser.html
 //          [--cloud ws://127.0.0.1:9080] [--width 960] [--height 720] [--hqpen] [--fps 60] [--no-autoplay]
+//          [--thumbnail /tmp/sb-files/cover-4x3.svg]
+//
+// --thumbnail takes a PNG or SVG costume; the default cover is the 4:3 SVG (/tmp/sb-files/cover-4x3.svg,
+// 960x720): it fits the Scratch stage aspect exactly and renders size 100, so the vector text and
+// frame stay crisp (see thumbnail.mjs).
 //
 // Then start the server and open the HTML file (file:// works) in a browser.
 
@@ -36,8 +41,9 @@ const { values: opt } = parseArgs({
     // unsandboxed (getSandboxMode: () => 'unsandboxed', see docs/research-audio.md section 2).
     // REPEATABLE: the type below is string, but multiple --extension flags are joined here.
     extension: { type: 'string', multiple: true, default: [] },
-    // PNG shown as a "cover screen": injected as a frontmost "thumb" sprite that is visible
+    // PNG or SVG shown as a "cover screen": injected as a frontmost "thumb" sprite that is visible
     // before the green flag and goes fully transparent when the project runs (see thumbnail.mjs).
+    // Default usage is the 4:3 stage cover SVG, /tmp/sb-files/cover-4x3.svg.
     thumbnail: { type: 'string' },
     title: { type: 'string', default: 'Scratch Browser' },
   },
