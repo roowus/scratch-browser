@@ -387,10 +387,43 @@ const html = (res, status, body, extra = {}) => {
 };
 
 /**
- * HTTP routes for /claim and /play/<token>; everything else (the player page, /bench) goes to the
- * `fallback` handler, and with claims on the landing page points visitors at the claim page.
+ * HTTP routes for /claim, /play/<token> and the bridge's mint endpoint; everything else (the
+ * player page, /bench) goes to the `fallback` handler, and with claims on the landing page
+ * points visitors at the claim page.
+ *
+ * POST /bridge/mint is the Scratch-cloud claim bridge's mint path (docs/scratch-bridge.md): the
+ * bridge process (which talks to Scratch's clouddata) asks THIS server to mint a token from the
+ * SAME claim store that /claim and the `c` event use -- one capacity truth, no reinvented mint.
+ * Guarded by a shared secret (x-bridge-secret == BRIDGE_SECRET; unset -> 404). An optional
+ * `ttl=<minutes>` query shortens the token's TTL (never lengthens it past the store default's
+ * ceiling is NOT enforced -- the bridge is trusted; it defaults to 30 min).
  */
-export function createClaimHandler({ store, fallback, playerFile, log = undefined } = {}) {
+function mintForBridge(store, req, res, { bridgeSecret, log }) {
+  if (!bridgeSecret || req.headers['x-bridge-secret'] !== bridgeSecret) {
+    res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+    res.end('{"ok":false,"error":"not found"}');
+    return;
+  }
+  let ttlMs;
+  try {
+    const minutes = Number(new URL(req.url ?? '/', 'http://localhost').searchParams.get('ttl'));
+    if (Number.isFinite(minutes) && minutes > 0) ttlMs = minutes * 60_000;
+  } catch {
+    ttlMs = undefined; // a malformed query string just means "use the default"
+  }
+  const verdict = store.allocate({ ttlMs });
+  if (verdict.ok) {
+    log?.(`bridge minted a personal link (${store.stats().active}/${store.stats().capacity} slots busy)`);
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(JSON.stringify({ ok: true, token: verdict.token, expiresAt: verdict.expiresAt }));
+  } else {
+    log?.(`bridge mint refused: all ${store.stats().capacity} slots busy`);
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(JSON.stringify({ ok: false, retryMs: verdict.retryMs }));
+  }
+}
+
+export function createClaimHandler({ store, fallback, playerFile, bridgeSecret, log = undefined } = {}) {
   return (req, res) => {
     let pathname = null;
     try {
@@ -437,6 +470,10 @@ export function createClaimHandler({ store, fallback, playerFile, log = undefine
           log?.(`claim refused: all ${store.stats().capacity} slots busy`);
           html(res, 503, fullPage(Math.round(verdict.retryMs / 1000)), { 'retry-after': String(Math.max(1, Math.round(verdict.retryMs / 1000))) });
         }
+        return;
+      } else if (req.method === 'POST' && pathname === '/bridge/mint') {
+        req.resume(); // no body expected; drain it
+        mintForBridge(store, req, res, { bridgeSecret, log });
         return;
       }
     } catch (e) {

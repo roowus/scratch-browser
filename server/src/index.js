@@ -97,7 +97,7 @@ const server = await startCloudServer({
   host,
   perMessageDeflate,
   httpHandler: claimStore
-    ? createClaimHandler({ store: claimStore, fallback: createPlayerHandler(playerFile, benchFile), playerFile, log: (m) => console.log(`[claim] ${m}`) })
+    ? createClaimHandler({ store: claimStore, fallback: createPlayerHandler(playerFile, benchFile), playerFile, bridgeSecret: process.env.BRIDGE_SECRET, log: (m) => console.log(`[claim] ${m}`) })
     : createPlayerHandler(playerFile, benchFile),
   onConnection: (conn) => {
     // CLAIMS=1: only connections carrying a valid claim get this far -- via ?t=, via the Host header
