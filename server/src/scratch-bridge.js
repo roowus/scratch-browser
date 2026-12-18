@@ -1,16 +1,34 @@
 // The Scratch-cloud claim bridge (docs/scratch-bridge.md): relays a tiny claim handshake between
-// the project ON scratch.mit.edu (cloud variables on Scratch's own servers) and the scratch-browser
-// server, so a Scratch visitor gets a personal /play/<token> link without ever reaching our server.
+// the project on its PLAIN links and the scratch-browser server, so a visitor gets a personal
+// /play/<token> link without ever reaching our server. TWO channels are listened to at once:
 //
-//   project (any visitor)  --cloud "cq"-->  Scratch clouddata  --WS push-->  this bridge
+//   - scratch.mit.edu (project 1452639247 there): cloud variables on Scratch's own clouddata,
+//     reachable only with a signed-in session (the operator's account, form login or a cookie).
+//   - PLAIN turbowarp.org/<id> (no ?cloud_host): TurboWarp's default cloud server for Scratch-id
+//     projects, wss://clouddata.turbowarp.org — the same frames (verified live 2026-12), anonymous
+//     writes allowed, a browser User-Agent REQUIRED (the server closes 4006 without one), and the
+//     CURRENT stored values are PUSHED to a client right after its handshake (Scratch does not do
+//     that), which the connect grace below swallows.
+//
+//   project (any visitor, either channel)  --cloud "cq"-->  clouddata  --WS push-->  this bridge
 //   this bridge  --HTTP /bridge/mint-->     the scratch-browser server (the SAME claim store the
 //                                           /claim page and the `c` event use; no second mint)
-//   this bridge  --cloud "cr"-->            Scratch clouddata  --WS push-->  every viewer's project,
-//                                           which matches its nonce, decodes and lists the links.
+//   this bridge  --cloud "cr"-->            THE SAME channel the request came from  --WS push-->
+//                                           every viewer's project on that channel, which matches
+//                                           its nonce, decodes and lists the links. A plain-TurboWarp
+//                                           visitor cannot see Scratch-cloud writes and vice versa,
+//                                           so the answer MUST ride the request's channel; if the
+//                                           same nonce shows up on the other channel too (TurboWarp's
+//                                           default cloud replicates Scratch's variables one-way),
+//                                           the cached answer is replayed there as well.
+//
+// One mint per nonce across BOTH channels (a shared registry); the answer is cached so a later
+// sighting on the other channel replays it without a second mint.
 //
 // The bridge signs into Scratch with the operator's OWN account (SCRATCH_SESSION cookie, or a
 // username/password form login at startup) purely so its writes are attributed; any Scratcher
 // account works — it needs no special permission, and the visitor's client does the same thing.
+// The TurboWarp channel needs no account at all.
 //
 // Run standalone:  node server/src/scratch-bridge.js   (env below; deployed as the compose
 // "bridge" profile service, deploy/README.md "The Scratch-cloud claim bridge").
@@ -33,9 +51,12 @@
 //   BRIDGE_NONCE_TTL_SECONDS   how long a seen nonce stays remembered (default 300)
 //   BRIDGE_WRITE_INTERVAL_MS   minimum spacing between clouddata writes (default 1100; Scratch
 //                              paces cloud writes — DO NOT go much lower)
-//   CLOUD_DATA_URL             wss endpoint (default wss://clouddata.scratch.mit.edu)
+//   CLOUD_DATA_URL             Scratch wss endpoint (default wss://clouddata.scratch.mit.edu)
+//   TW_CLOUD_URL               TurboWarp wss endpoint (default wss://clouddata.turbowarp.org);
+//                              set to "" to listen on the Scratch channel only
 
 import crypto from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import { WebSocket } from 'ws';
 import {
   encode, parseClaimRequest, chunkAnswer,
@@ -43,9 +64,17 @@ import {
 import { claimLinks } from './claim.js';
 
 export const CLOUD_DATA_URL = process.env.CLOUD_DATA_URL ?? 'wss://clouddata.scratch.mit.edu';
+export const TW_CLOUD_URL = process.env.TW_CLOUD_URL ?? 'wss://clouddata.turbowarp.org';
 export const SCRATCH_ORIGIN = 'https://scratch.mit.edu';
+export const TW_ORIGIN = 'https://turbowarp.org';
 export const CQ_VAR_DEFAULT = '☁ cq';
 export const CR_VAR_DEFAULT = '☁ cr';
+// Channel names used in logs and for routing the answers back to the request's channel.
+export const CHANNEL_SCRATCH = 'scratch';
+export const CHANNEL_TW = 'turbowarp';
+// TurboWarp's cloud server REQUIRES a browser-looking User-Agent (it closes the socket 4006 with
+// a plain library UA — verified live 2026-12, docs.turbowarp.org/cloud-variables#advanced).
+export const BROWSER_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
 const log2 = (...a) => console.log(new Date().toISOString(), ...a);
 
@@ -207,24 +236,37 @@ export async function resolveScratchSession({ session, username, password, fetch
 
 // --------------------------------------------------------------------------- clouddata client
 /**
- * Minimal Scratch clouddata client. Protocol (verified live against clouddata.scratch.mit.edu,
- * 2026-12; mirrors scratch-gui's CloudProvider): every text frame is ONE newline-terminated JSON
- * object — the trailing "\n" is REQUIRED, the server silently drops unterminated messages. On
- * open: {"method":"handshake","user":...,"project_id":"..."}; sets are
- * {"method":"set","user":...,"project_id":...,"name":"☁ var","value":"..."}. The server pushes
- * other clients' sets as {"method":"set","project_id":...,"name":...,"value":...} (no user field).
- * It does NOT echo your own writes and does NOT push the current values on connect — the bridge
- * only reacts to LIVE claim requests, which is exactly what we want.
+ * Minimal clouddata client, shared by BOTH channels (Scratch's clouddata and TurboWarp's default
+ * cloud; the protocols are the same shape). Protocol (verified live against clouddata.scratch.mit.edu
+ * and clouddata.turbowarp.org, 2026-12; mirrors scratch-gui's CloudProvider): every text frame is ONE
+ * newline-terminated JSON object — the trailing "\n" is REQUIRED, the server silently drops
+ * unterminated messages. On open: {"method":"handshake","user":...,"project_id":"..."}; sets are
+ * {"method":"set","user":...,"project_id":...,"name":"☁ var","value":"..."}. The server pushes other
+ * clients' sets as {"method":"set","project_id":...,"name":...,"value":...} (no user field). Neither
+ * server echoes your own writes back to you.
+ *
+ * The other behavioural DIFFERENCES: TurboWarp's default cloud PUSHES THE CURRENT STORED VALUES of
+ * the project's variables to a client right after its handshake (Scratch pushes nothing) — so a
+ * reconnect would replay a stale claim request. `connectGraceMs` swallows `cq` writes for this long
+ * after the socket opens (TurboWarp: a couple of seconds; a LIVE visitor re-writes its claim every
+ * ~3 s, so nothing real is lost). Scratch uses 0 (nothing is ever pushed there). And TurboWarp
+ * CLOSES the connection (4000) when a handshake frame arrives a SECOND time — the Scratch channel's
+ * 5 s keepalive handshake must be OFF there (`handshakeIntervalMs: 0`; TurboWarp keeps the socket
+ * alive with WebSocket pings, which `ws` answers automatically — verified live 2026-12).
  */
 export function createCloudClient({
   cookie, user, projectId, cqVar = CQ_VAR_DEFAULT, onClaimRequest, onLog = log2,
   connectUrl = CLOUD_DATA_URL, WebSocketImpl = WebSocket,
+  origin = SCRATCH_ORIGIN, userAgent = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126 Safari/537.36 scratch-browser-bridge',
+  connectGraceMs = 0, handshakeIntervalMs = 5_000,
 } = {}) {
   let ws = null;
   let closed = false;
   let reconnectTimer = null;
   let handshakeTimer = null;
   let attempts = 0;
+  let openedAt = 0; // Date.now() of the last 'open': the connect grace is measured from here
+  let ignoredStored = 0;
 
   const handshake = () => {
     try {
@@ -236,15 +278,20 @@ export function createCloudClient({
     if (closed) return;
     attempts++;
     const delay = Math.min(30_000, 1000 * 2 ** Math.min(attempts, 5)) * (0.5 + Math.random() / 2);
-    ws = new WebSocketImpl(connectUrl, { headers: { Origin: SCRATCH_ORIGIN, 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126 Safari/537.36 scratch-browser-bridge', ...(cookie ? { Cookie: cookie } : {}) } });
+    ws = new WebSocketImpl(connectUrl, { headers: { Origin: origin, 'User-Agent': userAgent, ...(cookie ? { Cookie: cookie } : {}) } });
     ws.on('open', () => {
       attempts = 0;
+      openedAt = Date.now();
+      ignoredStored = 0;
       onLog(`connected to ${connectUrl} (project ${projectId}, user ${user})`);
       handshake();
-      // A periodic handshake keeps the connection alive through NAT/idle timeouts; the server
-      // treats a repeat as a no-op.
-      handshakeTimer = setInterval(handshake, 5_000);
-      handshakeTimer.unref?.();
+      // A periodic handshake keeps the SCRATCH connection alive through NAT/idle timeouts (the
+      // server treats a repeat as a no-op). TurboWarp FORBIDS a repeat handshake (close 4000) and
+      // keeps the socket alive with WebSocket pings instead: handshakeIntervalMs = 0 there.
+      if (handshakeIntervalMs > 0) {
+        handshakeTimer = setInterval(handshake, handshakeIntervalMs);
+        handshakeTimer.unref?.();
+      }
     });
     ws.on('message', (data) => {
       for (const line of data.toString().split('\n')) {
@@ -257,6 +304,14 @@ export function createCloudClient({
           continue;
         }
         if (msg?.method === 'set' && msg.name === cqVar && typeof msg.value === 'string') {
+          if (connectGraceMs > 0 && Date.now() - openedAt < connectGraceMs) {
+            // TurboWarp replays the STORED variable values right after the handshake: a stale claim
+            // request, not a live one. The project re-writes its claim every ~3 s, so ignoring this
+            // burst loses nothing — and keeps a bridge restart from re-minting an old claim.
+            ignoredStored++;
+            onLog(`clouddata: ignoring stored cq value(s) during the connect grace (${ignoredStored})`);
+            continue;
+          }
           try {
             const claim = parseClaimRequest(msg.value);
             if (claim) onClaimRequest(claim.nonce);
@@ -297,13 +352,40 @@ export function createCloudClient({
 
 // --------------------------------------------------------------------------- orchestration
 /**
- * Wires the pieces together: claim requests -> dedupe -> mint -> paced answer writes.
+ * Wires the pieces together: claim requests -> dedupe -> mint -> paced answer writes ROUTED BACK TO
+ * THE CHANNEL the request came from. `send(write, channel)` hands one `[name, value]` write to that
+ * channel's paced queue (a legacy single `queue` is accepted for one-channel callers and ignores the
+ * channel). The answer writes are CACHED per nonce: TurboWarp's default cloud replicates Scratch's
+ * cloud variables one-way, so the same visitor's nonce can be seen on BOTH channels — one mint, and
+ * the cached answer is replayed on the later channel too (a visitor reads `cr` only on the channel
+ * their own project writes to). Duplicate sightings on the SAME channel (the project's ~3 s retries)
+ * do nothing. Answers live in the cache as long as the registry remembers the nonce (one TTL).
  * Separate from startBridge so the tests can drive it with a fake clouddata + a fake mint.
  */
-export function createBridge({ registry, queue, mint, crVar = CR_VAR_DEFAULT, answersFor = answersForClaim, onLog = log2 } = {}) {
+export function createBridge({ registry, queue, send, mint, crVar = CR_VAR_DEFAULT, answersFor = answersForClaim, onLog = log2 } = {}) {
+  const route = send ?? ((write) => queue?.push(write));
+  const replies = new Map(); // nonce -> { writes, channels: Set<string>, at }
+  const pruneReplies = () => {
+    const t = Date.now();
+    for (const [nonce, rec] of replies) if (t - rec.at > 300_000) replies.delete(nonce);
+  };
   return {
-    /** One `cq` claim request (an 8-digit nonce). */
-    async claim(nonce) {
+    /** One `cq` claim request (an 8-digit nonce) seen on `channel`. */
+    async claim(nonce, channel = 'scratch') {
+      pruneReplies();
+      const seen = replies.get(nonce);
+      if (seen) {
+        if (seen.channels.has(channel)) {
+          onLog(`claim ${nonce}: already answered on ${channel} (the project retries; no second mint)`);
+        } else {
+          // The same claim surfaced on the OTHER channel (TurboWarp's Scratch replication): replay
+          // the cached answer there. No second mint — the registry/reply cache is shared.
+          seen.channels.add(channel);
+          onLog(`claim ${nonce}: seen on ${channel} too (replication/retry) - replaying the answer on this channel`);
+          for (const w of seen.writes) route(w, channel);
+        }
+        return;
+      }
       if (!registry.register(nonce)) {
         onLog(`claim ${nonce}: already answered (the project retries; no second mint)`);
         return;
@@ -316,16 +398,18 @@ export function createBridge({ registry, queue, mint, crVar = CR_VAR_DEFAULT, an
         registry.forget(nonce);
         return;
       }
+      let writes;
       if (!result.ok) {
         // The honest busy answer (docs/scratch-bridge.md): one write, the project shows
         // "all sessions are busy - try later". Nothing is minted.
         onLog(`claim ${nonce}: all sessions busy (retry in ~${Math.round((result.retryMs ?? 30_000) / 1000)} s)`);
-        queue.push([crVar, encode(`busy,${nonce}`)]);
-        return;
+        writes = [[crVar, encode(`busy,${nonce}`)]];
+      } else {
+        writes = answersFor({ nonce, updates: result.updates, crVar });
+        onLog(`claim ${nonce}: minted -> ${writes.length} cloud write(s) queued on ${channel}`);
       }
-      const writes = answersFor({ nonce, updates: result.updates, crVar });
-      onLog(`claim ${nonce}: minted -> ${writes.length} cloud write(s) queued`);
-      for (const w of writes) queue.push(w);
+      replies.set(nonce, { writes, channels: new Set([channel]), at: Date.now() });
+      for (const w of writes) route(w, channel);
     },
   };
 }
@@ -338,7 +422,10 @@ export async function startBridge(config = {}) {
   const bridgeUrl = (env.BRIDGE_URL ?? 'http://127.0.0.1:9080').replace(/\/+$/, '');
   const projectId = env.SCRATCH_PROJECT_ID ?? '1452639247';
   const wildcardBase = env.WILDCARD_BASE ?? 'scratch-browser.roow.us';
-  const linkBase = env.PUBLIC_URL ?? `https://${wildcardBase}`;
+  // An EMPTY PUBLIC_URL (compose: `${PUBLIC_URL:-}`) must fall back to the https wildcard base,
+  // not ride through as "": it prefixes the mirror link, and an empty base would hand visitors the
+  // bare PATH "/play/<token>" (seen live 2026-12). ?? does not catch "", hence the ||.
+  const linkBase = (env.PUBLIC_URL ?? '').trim() || `https://${wildcardBase}`;
   const turboProjectId = env.TURBOWARP_PROJECT_ID ?? projectId;
   const ttlMinutes = Number(env.BRIDGE_CLAIM_TTL_MINUTES ?? 30) || 30;
   const cqVar = env.SCRATCH_CQ_VAR ?? CQ_VAR_DEFAULT;
@@ -376,23 +463,103 @@ export async function startBridge(config = {}) {
     };
   };
 
-  let client; // assigned below; the write closure only runs once the bridge is listening
-  const queue = createWriteQueue({
-    minIntervalMs: Number(env.BRIDGE_WRITE_INTERVAL_MS ?? 1100) || 1100,
-    write: ([name, value]) => new Promise((resolve) => {
-      client.send({ method: 'set', name, value });
-      log2(`wrote ${name} = ${value.slice(0, 60)}${value.length > 60 ? `... (${value.length} chars)` : ''}`);
-      setTimeout(resolve, 50); // the next queued write re-evaluates the pacing clock
-    }),
+  // TWO channels, each with its OWN paced write queue (the >= 1.1 s limit is per server, and a
+  // burst of answers on one channel must not delay the other channel's answer):
+  //   scratch   - Scratch's own clouddata (signed-in cookie required; nothing is pushed on connect)
+  //   turbowarp - TurboWarp's default cloud for Scratch-id projects (no account; a browser
+  //               User-Agent is REQUIRED; stored values are pushed right after the handshake, hence
+  //               the connect grace that swallows them)
+  const writeIntervalMs = Number(env.BRIDGE_WRITE_INTERVAL_MS ?? 1100) || 1100;
+  const twUrl = env.TW_CLOUD_URL === '' ? null : (env.TW_CLOUD_URL ?? TW_CLOUD_URL);
+  const channels = [
+    {
+      name: CHANNEL_SCRATCH,
+      connectUrl: env.CLOUD_DATA_URL ?? CLOUD_DATA_URL,
+      cookie,
+      origin: SCRATCH_ORIGIN,
+      userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126 Safari/537.36 scratch-browser-bridge',
+      connectGraceMs: 0,
+    },
+    ...(twUrl
+      ? [{
+          name: CHANNEL_TW,
+          connectUrl: twUrl,
+          cookie: undefined, // TurboWarp's default cloud needs no account for Scratch-id projects
+          origin: TW_ORIGIN,
+          userAgent: BROWSER_UA,
+          connectGraceMs: 2500, // TurboWarp pushes the stored cq values right after the handshake
+          handshakeIntervalMs: 0, // a repeat handshake CLOSES the TurboWarp socket (4000) - ws pings keep it alive
+        }]
+      : []),
+  ];
+  const clients = [];
+  const queues = new Map(); // channel name -> write queue
+  // Dropped-write watchdog (Scratch channel only): Scratch's clouddata SILENTLY DROPS writes from a
+  // socket when another connection of the SAME ACCOUNT holds the project's write slot — observed
+  // live 2026-12: with the project open in the operator's own browser tabs (same account), every
+  // write this bridge sends is accepted on the socket but never broadcast nor stored (absent from
+  // clouddata.scratch.mit.edu/logs, never pushed to any client), so visitors never see an answer.
+  // The public /logs endpoint is the ground truth: check our newest scratch-channel cr write against
+  // it and warn loudly once per occurrence. Regular visitors (any OTHER account) are unaffected.
+  let pendingScratchCheck = null; // { value, at } of the newest unanswered scratch cr write
+  for (const channel of channels) {
+    let client; // captured by the queue's write closure below
+    const queue = createWriteQueue({
+      minIntervalMs: writeIntervalMs,
+      write: ([name, value]) => new Promise((resolve) => {
+        client.send({ method: 'set', name, value });
+        if (channel.name === CHANNEL_SCRATCH && name === crVar) pendingScratchCheck = { value, at: Date.now() };
+        log2(`[${channel.name}] wrote ${name} = ${value.slice(0, 60)}${value.length > 60 ? `... (${value.length} chars)` : ''}`);
+        setTimeout(resolve, 50); // the next queued write re-evaluates the pacing clock
+      }),
+    });
+    client = createCloudClient({
+      user, projectId, cqVar,
+      cookie: channel.cookie,
+      connectUrl: channel.connectUrl,
+      origin: channel.origin,
+      userAgent: channel.userAgent,
+      connectGraceMs: channel.connectGraceMs,
+      handshakeIntervalMs: channel.handshakeIntervalMs ?? 5_000,
+      onClaimRequest: (nonce) => bridge.claim(nonce, channel.name).catch((e) => log2('claim error:', e?.message ?? e)),
+    });
+    queues.set(channel.name, queue);
+    clients.push(client);
+  }
+
+  const watchdog = setInterval(async () => {
+    // A 10 s tick: the visitors' ~30 s claim-regeneration cycle can phase-lock a 30 s tick to the
+    // answers (every tick would see a < 15 s old write and never check), a 10 s tick cannot.
+    if (!pendingScratchCheck || Date.now() - pendingScratchCheck.at < 12_000) return; // let pacing finish
+    const { value } = pendingScratchCheck;
+    pendingScratchCheck = null; // warn at most once per answer
+    try {
+      const res = await fetch(`https://clouddata.scratch.mit.edu/logs?projectid=${projectId}&limit=20&offset=0`);
+      if (!res.ok) return; // log endpoint unavailable: stay quiet rather than cry wolf
+      const events = await res.json();
+      if (Array.isArray(events) && events.some((e) => e.name === crVar && e.value === value)) return; // it landed
+      log2(`WARNING: Scratch did NOT accept our last ${crVar} write (absent from the project's cloud log, so NO visitor can see the answer). While the project is open in a browser signed in as the SAME account (${user}), Scratch gives the write slot to that player and silently drops our writes. Test with the project closed, logged out, or under a different account - normal visitors are unaffected.`);
+    } catch { /* transient network error: stay quiet */ }
+  }, 10_000);
+  watchdog.unref?.();
+
+  const bridge = createBridge({
+    registry, mint, crVar,
+    send: (write, channel) => (queues.get(channel) ?? queues.get(CHANNEL_SCRATCH)).push(write),
   });
 
-  const bridge = createBridge({ registry, queue, mint, crVar });
+  for (const client of clients) client.open();
+  log2(`scratch-bridge up: listening on ${cqVar} of project ${projectId} on ${channels.map((c) => c.name).join(' + ')}, answering on ${crVar} (same channel as the request); mints via ${bridgeUrl} (TTL ${ttlMinutes} min, nonce TTL 5 min, >=${writeIntervalMs} ms between writes per channel)`);
+  return { clients, queues, registry, bridge };
+}
 
-  client = createCloudClient({
-    cookie, user, projectId, cqVar,
-    onClaimRequest: (nonce) => bridge.claim(nonce).catch((e) => log2('claim error:', e?.message ?? e)),
+// --- main ---------------------------------------------------------------------------------------------
+// Run when executed DIRECTLY (the compose "bridge" service command is `node server/src/scratch-bridge.js`);
+// inert when imported (the tests drive startBridge/createBridge with a mock clouddata + a fake mint).
+// A missing BRIDGE_SECRET / login failure exits 1 so `docker compose logs bridge` shows WHY.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  startBridge().catch((e) => {
+    log2('scratch-bridge failed:', e?.message ?? e);
+    process.exit(1);
   });
-  client.open();
-  log2(`scratch-bridge up: listening on ${cqVar} of project ${projectId}, answering on ${crVar}; mints via ${bridgeUrl} (TTL ${ttlMinutes} min, nonce TTL 5 min, >=1.1 s between writes)`);
-  return { client, queue, registry, bridge };
 }

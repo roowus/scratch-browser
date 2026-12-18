@@ -25,6 +25,11 @@ x-app-env: &app-env
   # With the claim bridge deployed (deploy/README.md "The Scratch-cloud claim bridge") this MUST be
   # the same secret the bridge gets; empty = the /bridge/mint endpoint answers 404 (bridge off).
   BRIDGE_SECRET: "${BRIDGE_SECRET:-}"
+  # The separation the shipped flow is built on: the cloud-host (use) link must NEVER mint for a
+  # keyless connection — claiming happens exclusively through the bridge on the plain links and the
+  # /claim page (docs/claiming.md "The two interfaces"). "0" = auto-claim OFF (also the code
+  # default; pinned here so an .env can override to the alternative flow deliberately).
+  AUTO_CLAIM_TTL_MIN: "${AUTO_CLAIM_TTL_MIN:-0}"
 
 services:
   app:

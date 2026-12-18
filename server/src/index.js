@@ -14,9 +14,13 @@
 //        WILDCARD_BASE (default scratch-browser.roow.us): with CLAIMS=1, a connection whose Host header is
 //        <key>.<WILDCARD_BASE> presents <key> as its claim token (the key travels IN THE HOSTNAME), and a
 //        tokenless visitor is AUTO-CLAIMED (below). The apex and the reserved "cloud" label are never keys.
-//        AUTO_CLAIM_TTL_MIN (default 30; 0 = off): minutes a token lives when the server AUTO-MINTS it for a
-//        tokenless connection that arrives while a slot is free -- zero clicks for the visitor, and the short
-//        TTL is the anti-hogging window (hand-claimed links keep CLAIM_TTL_HOURS).
+//        AUTO_CLAIM_TTL_MIN (default 0 = OFF; the alternative flow): minutes a token lives when the server
+//        AUTO-MINTS it for a tokenless connection that arrives while a slot is free -- zero clicks for the
+//        visitor, and the short TTL is the anti-hogging window (hand-claimed links keep CLAIM_TTL_HOURS).
+//        OFF in the shipped flow ON PURPOSE (docs/claiming.md "The two interfaces"): a keyless connection
+//        must NOT mint -- claiming happens exclusively through the claim bridge on the PLAIN links
+//        (turbowarp.org/<id> / scratch.mit.edu/projects/<id>) and the /claim page; only connections that
+//        already carry a key (in the hostname) are admitted. Set AUTO_CLAIM_TTL_MIN explicitly to use it.
 //        TURBOWARP_PROJECT_ID (default 1452639247): the project in the TurboWarp share links
 //        (turbowarp.org/<id>?cloud_host=wss://<token>.<WILDCARD_BASE>) sent alongside every minted link,
 //        ABUSE_CONTACT (a URL or mailto: named in the Via header every outbound page request carries; default
@@ -82,7 +86,7 @@ const publicUrl = process.env.PUBLIC_URL;
 // published under, how long an auto-minted token lives (0 = auto-claim off), and which TurboWarp
 // project the share links point at.
 const wildcardBase = (process.env.WILDCARD_BASE ?? 'scratch-browser.roow.us').trim();
-const autoClaimTtlMs = Number(process.env.AUTO_CLAIM_TTL_MIN ?? 30) * 60_000;
+const autoClaimTtlMs = Number(process.env.AUTO_CLAIM_TTL_MIN ?? 0) * 60_000;
 const turboProjectId = process.env.TURBOWARP_PROJECT_ID ?? '1452639247';
 const claimStore = claimsEnabled
   ? createClaimStore({

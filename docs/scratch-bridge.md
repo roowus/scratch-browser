@@ -1,34 +1,70 @@
-# The Scratch-cloud claim bridge: claiming a session from scratch.mit.edu itself
+# The claim bridge: claiming a session from the project's own public pages
 
 The claim gate ([docs/claiming.md](claiming.md)) has three doors: the `/claim` page, a link minted
-inside a connected project (`c` event), and the auto-claim for tokenless visitors. All three need
-the visitor to reach OUR server. On **scratch.mit.edu** that is impossible: the project's cloud
-variables go to **Scratch's own clouddata** — numeric-only strings, ≤ 256 characters, ~1 write per
-second per variable, letters stripped — and nothing of ours can read them there.
+inside a connected project (`c` event), and — as an explicitly-configured alternative — the
+auto-claim for tokenless connections. All three need the visitor to reach OUR server. On the
+project's two PUBLIC claim pages that is impossible for a plain visitor:
 
-The bridge closes that gap. It is a small service on the VPS that logs into Scratch with the
-**operator's own account**, listens on the project's cloud variables, and relays a tiny claim
-handshake between the Scratch-hosted project and the scratch-browser server:
+- **scratch.mit.edu/projects/1452639247** — the cloud variables go to **Scratch's own clouddata**
+  (numeric-only strings, ≤ 256 characters, ~1 write per second per variable, letters stripped).
+- **turbowarp.org/1452639247** (PLAIN, no `?cloud_host=`) — the variables go to **TurboWarp's
+  default cloud for Scratch-id projects**, `wss://clouddata.turbowarp.org`.
+
+The bridge closes that gap. It is a small service on the VPS that connects to BOTH clouds at once
+(signed into Scratch with the **operator's own account**; anonymous on TurboWarp's), listens on the
+project's cloud variables, and relays a tiny claim handshake between the project and the
+scratch-browser server:
 
 ```
-visitor's browser (scratch.mit.edu, project 1452639247)
-  │  writes  ☁ cq  = encode("claim," + nonce)              (any signed-in visitor can write)
+visitor's browser (plain turbowarp.org/<id> OR scratch.mit.edu/projects/<id>)
+  │  writes  ☁ cq  = encode("claim," + nonce)              (to THAT page's cloud)
   ▼
-Scratch clouddata  (wss://clouddata.scratch.mit.edu)
-  │  WS push of every variable update
+Scratch clouddata  (wss://clouddata.scratch.mit.edu)   ─┐
+TurboWarp default cloud  (wss://clouddata.turbowarp.org) ┘  WS push of every variable update
   ▼
-the bridge (VPS, the operator's Scratch account, server/src/scratch-bridge.js)
-  │  POST /bridge/mint   → the scratch-browser server, SAME claim store as /claim + auto-claim + c
+the bridge (VPS, server/src/scratch-bridge.js)
+  │  POST /bridge/mint   → the scratch-browser server, SAME claim store as /claim + c
   │  ◄─ { ok, token }  or { ok:false } (all sessions busy)
   │  writes  ☁ cr  = link chunks, then mirror chunks      (or the single busy answer)
   ▼
-Scratch clouddata  ── push ──► EVERY viewer of the project; each one matches its own nonce,
-                                decodes, and puts the two links into the `copy_link` list monitor —
-                                selectable DOM text, the one copyable place on the Scratch player.
+THE SAME CLOUD the request came from  ── push ──►  every viewer of the project ON THAT CLOUD; each
+                                one matches its own nonce, decodes, and puts the two links into the
+                                `copy_link` list monitor — selectable DOM text, the one copyable
+                                place on both players.
 ```
 
 A visitor therefore gets a personal TurboWarp link and a personal hosted-player link **on the
-Scratch stage itself**, without ever reaching our server from their machine.
+project's stage itself**, without ever reaching our server from their machine.
+
+## The two channels, and the same-channel rule
+
+- **scratch** (`wss://clouddata.scratch.mit.edu`): requires the signed-in session cookie; nothing is
+  pushed on connect (only LIVE writes); a repeat handshake is a no-op (the bridge repeats it every
+  5 s as a keepalive).
+- **turbowarp** (`wss://clouddata.turbowarp.org`, verified live 2026-12): NO account needed —
+  anonymous writes are accepted for Scratch-id projects. THREE quirks the bridge handles:
+  1. a **browser User-Agent is REQUIRED** — the server closes the socket (4006) with a plain
+     library UA (docs.turbowarp.org/cloud-variables#advanced);
+  2. the **current stored values are PUSHED to a client right after its handshake** (Scratch pushes
+     nothing) — so a bridge (re)connect would replay a stale claim request; the bridge ignores `cq`
+     writes for a 2.5 s **connect grace** after the socket opens (a live visitor re-writes its claim
+     every ~3 s, so nothing real is lost);
+  3. a **repeat handshake CLOSES the socket (4000)** — the Scratch channel's 5 s keepalive
+     handshake must be OFF here; TurboWarp keeps the connection alive with WebSocket pings
+     (answered automatically by the `ws` library).
+
+The protocol frames are otherwise IDENTICAL on both clouds (newline-terminated JSON, `method: set`,
+same push shape). **An answer is written back ONLY on the channel the request came from**: a plain
+TurboWarp visitor cannot see Scratch-cloud writes and vice versa. Each channel has its OWN paced
+write queue (the ≥ 1.1 s limit is per server), so one channel's burst never delays the other.
+
+**One mint per nonce across BOTH channels.** TurboWarp's default cloud replicates Scratch's cloud
+variables one-way (Scratch → TurboWarp), so a scratch.mit.edu visitor's claim can show up on the
+TurboWarp channel too. The registry is shared: the nonce is minted once, the answer is CACHED, and
+a later sighting of the same nonce on the other channel replays that cached answer there (no second
+mint; a duplicate sighting on the SAME channel — the project's retries — does nothing). This is
+also the safety net if the replication ever turns out to be bidirectional: whichever channel the
+visitor actually reads gets the answer.
 
 ## The numeric codec (server/src/scratch-bridge-codec.js)
 
@@ -103,19 +139,22 @@ lists them in that order: TurboWarp first, mirror second.
    TurboWarp; several visitors share the ONE `cq` variable, so overwrites are expected). After ~30
    s without an answer the project **regenerates the nonce** and starts over — this also escapes a
    bridge that restarted and forgot the nonce.
-3. **Receive (bridge).** The bridge only reacts to LIVE `cq` writes (Scratch's clouddata does not
-   push stored values on connect, which is exactly right: no stale requests). It **dedupes by
-   nonce** — the project's retries must not mint twice — and forgets a nonce after 5 minutes, so a
-   visitor who missed the answer can simply try again. Malformed values are ignored (anyone on
-   Scratch can write `cq`; see "Trust" below).
+3. **Receive (bridge).** The bridge only reacts to LIVE `cq` writes — Scratch's clouddata never
+   pushes stored values, and TurboWarp's post-handshake stored-value replay is swallowed by the
+   connect grace (see "The two channels"). It **dedupes by nonce across both channels** — the
+   project's retries must not mint twice — and forgets a nonce after 5 minutes, so a visitor who
+   missed the answer can simply try again. Malformed values are ignored (anyone on either cloud can
+   write `cq`; see "Trust" below).
 4. **Mint (server).** The bridge POSTs `/bridge/mint?ttl=<minutes>` with a shared secret — the
-   SAME claim store, capacity and stats as `/claim`, the auto-claim and the `c` event; no second
-   mint exists. Auto-minted TTL: `BRIDGE_CLAIM_TTL_MINUTES`, default **30 minutes**
-   (the anti-hogging window, like `AUTO_CLAIM_TTL_MIN`). The 2-hour `/claim` page and `c`-event
-   flows are untouched. Every slot busy → `{ ok:false }` and nothing is minted.
-5. **Answer (bridge).** On success the bridge writes the link chunks, then the mirror chunks,
-   spaced **≥ 1.1 s apart** (Scratch paces cloud writes; `BRIDGE_WRITE_INTERVAL_MS`). On
-   `{ ok:false }` it writes the single busy answer. Both travel with the visitor's nonce.
+   SAME claim store, capacity and stats as `/claim` and the `c` event; no second mint exists.
+   Bridge-minted TTL: `BRIDGE_CLAIM_TTL_MINUTES`, default **30 minutes** (the anti-hogging window;
+   `AUTO_CLAIM_TTL_MIN` ships as 0/off, so the bridge is the only short-TTL minter). The 2-hour
+   `/claim` page and `c`-event flows are untouched. Every slot busy → `{ ok:false }` and nothing is
+   minted.
+5. **Answer (bridge).** On success the bridge writes the link chunks, then the mirror chunks, ON
+   THE CHANNEL THE REQUEST CAME FROM, spaced **≥ 1.1 s apart** (Scratch paces cloud writes;
+   `BRIDGE_WRITE_INTERVAL_MS`, per channel). On `{ ok:false }` it writes the single busy answer.
+   Both travel with the visitor's nonce.
 6. **Show (project).** The claim loop polls `cr` every pass (~6 fps minimum): a changed value is
    parsed positionally; a nonce match collects the chunk. When a kind's parts are complete the
    decoded text REPLACES the stub (first kind) or is appended (second). When BOTH links are in
@@ -150,9 +189,9 @@ grow it.
 
 ## Trust (read this)
 
-- **Anyone on Scratch can write `cq` and `cr`.** The bridge's writes are attributed to the
-  operator's account, but so would a troll's be — Scratch's clouddata does not (and cannot)
-  distinguish. Consequences, all accepted by design:
+- **Anyone on Scratch can write `cq` and `cr` — and on plain TurboWarp too (no account at all
+  needed there).** The bridge's Scratch writes are attributed to the operator's account, but so
+  would a troll's be — neither cloud distinguishes. Consequences, all accepted by design:
   - A stranger can flood `cq` with claim requests. The bridge dedupes by nonce, forgets after
     5 min, and mints only through the server's own capacity — the flood consumes nothing but log
     lines unless slots are actually free.
@@ -193,18 +232,23 @@ What scratch-gui's CloudProvider does, and what the bridge reproduces (server/sr
 - `server/test/scratch-bridge-codec.test.js` — the codec contract: table, round-trips, the fixed
   prefixes (incl. the drift guard against `main.gs`'s pasted literals), claim parse/rejects,
   chunking under the 256 cap and reassembly, the end-to-end encoded handshake.
-- `server/test/scratch-bridge.test.js` — the bridge against a MOCK Scratch clouddata (rooms,
-  pushes, and the newline rule reproduced): claim → mint through the REAL store and `/bridge/mint`
-  route → both links decoded, the token usable; one claim = one mint under retries; the busy
-  answer when the store is full; nonce expiry; write pacing; the login helpers (session cookie,
-  form login, an honest CAPTCHA refusal).
+- `server/test/scratch-bridge.test.js` — the bridge against MOCK clouds (a Scratch-like room set and
+  a TurboWarp-like one that replays stored values on the first handshake and closes on a repeat
+  handshake): claim → mint through the REAL store and `/bridge/mint` route → both links decoded, the
+  token usable; one claim = one mint under retries; the busy answer when the store is full; nonce
+  expiry; write pacing; the DUAL-CHANNEL behaviour (a TurboWarp claim answered on the TurboWarp
+  channel and never on Scratch and vice versa; the same nonce on both channels = ONE mint with the
+  cached answer replayed cross-channel, busy answers included; the stored-value connect grace); the
+  login helpers (session cookie, form login, an honest CAPTCHA refusal).
 - `tools/e2e/claim-vm.test.mjs` — the PROJECT side in a headless scratch-vm (the headless VM is
   not TurboWarp, so the claim thread runs like it will on scratch.mit.edu): the written `cq`
   parses; both answers decode into `copy_link` in order; busy state; stale-nonce answers ignored.
   Needs a scratch-vm install (`SCRATCHVM_MODULES`, default `/tmp/scratchvm-test/node_modules`) and
   is skipped without one.
-- The live e2e on scratch.mit.edu CANNOT be automated from here (login + CAPTCHA + a shared public
-  project) — see the hand-test recipe below.
+- The live e2e on scratch.mit.edu CANNOT be fully automated from here (login + CAPTCHA + a shared public
+  project) — the bridge's Scratch channel is verified with a direct clouddata client writing an
+  encoded claim (below), and the plain-TurboWarp flow end to end with a headless player. See the
+  hand-test recipes at the bottom.
 
 ## Deployment (deploy/)
 
@@ -215,20 +259,39 @@ published ports, no Chromium, read-only rootfs, 256 MB):
 cd ~/scratch-browser/deploy            # the repo is rsynced at ~/scratch-browser on the VPS
 # 1. a shared secret (any long random string; the APP needs the same value):
 printf 'BRIDGE_SECRET=%s\n' "$(openssl rand -hex 32)" >> .env
-# 2. the Scratch account (from the operator's signed-in browser: DevTools → Application → Cookies):
+# 2. the Scratch account: EITHER a pasted session cookie (from a signed-in browser: DevTools →
+#    Application → Cookies), OR username + password and the bridge logs in once at startup
+#    (it reports a CAPTCHA wall honestly instead of bypassing it):
 printf 'SCRATCH_USERNAME=%s\n' '-Myths-' >> .env
-printf 'SCRATCH_SESSION=%s\n' 'scratchsessionsid=<paste the value>; scratchcsrftoken=<paste>' >> .env
-#    (or, instead of a pasted session: SCRATCH_USERNAME + SCRATCH_PASSWORD and the bridge logs in
-#     once at startup — it reports a CAPTCHA wall honestly instead of bypassing it)
-# 3. the app must learn the same secret, then both come up:
+printf 'SCRATCH_PASSWORD=%s\n' '<the account password>' >> .env
+# 3. the separation is the point — auto-claim OFF explicitly (it is the default, this pins it):
+printf 'AUTO_CLAIM_TTL_MIN=0\n' >> .env
+# 4. the app must learn the same secret, then both come up:
 docker compose up -d app               # only the app is recreated (it gained BRIDGE_SECRET)
 docker compose --profile bridge up -d bridge
-docker compose logs bridge             # "scratch-bridge up: listening on ☁ cq ..."
+docker compose logs bridge             # "scratch-bridge up: listening on ☁ cq ..." on scratch + turbowarp
 ```
 
-A plain `docker compose up -d` (and the existing `up -d --build` update flow) never touches the
-bridge; the profile is opt-in. The bridge reconnects to clouddata with backoff and survives
-restarts: in-memory state is only the nonce registry, and the projects re-ask every 3 s.
+The bridge connects to BOTH clouds (scratch + turbowarp; `TW_CLOUD_URL=""` in .env keeps the
+Scratch channel only). A plain `docker compose up -d` (and the existing `up -d --build` update
+flow) never touches the bridge; the profile is opt-in. The bridge reconnects with backoff and
+survives restarts: in-memory state is only the nonce registry + answer cache, and the projects
+re-ask every 3 s.
+
+Notes:
+
+- The uploaded project must be the build WITH the `cq`/`cr` cloud variables (this repo's
+  `scratch/browser`, 10/10 cloud vars); the bridge itself works even against the OLD upload (it
+  just writes `cr` into the void and no project reads it). The plain-TurboWarp claim needs the SAME
+  uploaded copy — the by-ID project on turbowarp.org IS the Scratch-hosted sb3 (monitor included).
+- The bridge listens on TWO clouds. The TurboWarp channel needs no credentials (it sends the
+  browser User-Agent TurboWarp requires); the Scratch channel needs the account above.
+- `AUTO_CLAIM_TTL_MIN=0` in .env keeps the use interface from ever minting (docs/claiming.md "The
+  two interfaces" — the separation is the shipped flow's point).
+- The Scratch session cookie, when pasted, expires (Scratch sessions last weeks/months, not
+  forever): when the log shows the Scratch clouddata closing every handshake, re-paste a fresh
+  `SCRATCH_SESSION` and `docker compose --profile bridge up -d bridge` again. The form login
+  (SCRATCH_PASSWORD) re-authenticates at every bridge start instead.
 
 ## Hand-test recipe (5 steps, ~2 minutes, after deploy + project upload)
 
@@ -249,3 +312,9 @@ restarts: in-memory state is only the nonce registry, and the projects re-ask ev
 Failure modes worth checking once: signed OUT → the screen never leaves "claiming..." (the hint
 line says to sign in); bridge stopped → same screen (the projects re-ask forever, and the bridge
 answers fresh nonces when it returns).
+
+**Plain-TurboWarp hand-test (the claim interface without Scratch):** open
+`turbowarp.org/1452639247` (NO `cloud_host` parameter), green-flag it — after ~6 s the claim screen
+takes over ("claiming a session for you..."), the bridge answers on TurboWarp's default cloud, and
+the `copy_link` monitor fills with the two links. This path needs NO Scratch sign-in at all, which
+is what makes it automatable end to end (it was verified live on 2026-12 with a headless player).

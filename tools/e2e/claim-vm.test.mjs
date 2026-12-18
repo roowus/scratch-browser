@@ -77,14 +77,14 @@ test('scratch claim: link + mirror answers decode into copy_link in order, state
   assert.equal(get('cq_state'), 2, 'the screen shows the success state');
 });
 
-test('scratch claim: the busy answer sets the busy state, nothing in the list', { skip: !vmAvailable && 'no scratch-vm install (SCRATCHVM_MODULES)' }, async (t) => {
+test('scratch claim: the busy answer sets the busy state and the monitor says so (no links invented)', { skip: !vmAvailable && 'no scratch-vm install (SCRATCHVM_MODULES)' }, async (t) => {
   const { codec, get, set, wait } = await runClaimFlow(t);
   await wait(1500);
   const { nonce } = codec.parseClaimRequest(get('☁ cq'));
   set('☁ cr', codec.encode(`busy,${nonce}`));
   await wait(400);
   assert.equal(get('cq_state'), 3, 'the screen shows "all sessions are busy - try later"');
-  assert.deepEqual([...(get('copy_link') ?? [])], ['claiming a session...'], 'no links were invented');
+  assert.deepEqual([...(get('copy_link') ?? [])], ['all sessions are busy - try later'], 'the monitor says busy, never a link');
 });
 
 test('scratch claim: an answer for ANOTHER visitor nonce is ignored while we wait', { skip: !vmAvailable && 'no scratch-vm install (SCRATCHVM_MODULES)' }, async (t) => {
@@ -99,4 +99,44 @@ test('scratch claim: an answer for ANOTHER visitor nonce is ignored while we wai
   set('☁ cr', codec.encode(`busy,${nonce}`));
   await wait(400);
   assert.equal(get('cq_state'), 3, 'our own answer is taken');
+});
+
+// The PLAIN-TurboWarp claim (docs/scratch-bridge.md, the claim interfaces in docs/claiming.md):
+// turbowarp.org/<id> with NO cloud_host. The headless VM has tw_ok = 0 (it is not TurboWarp), so
+// the test SETS tw_ok = 1 and lets the fallback screen appear (FALLBACK_SECS = 6 with no frames):
+// there the variables ride TurboWarp's DEFAULT cloud, which the bridge listens to, so the SAME
+// claim thread must run while the server has said NOTHING (st still idle). When st DOES say
+// something (a busy/needs-a-fresh-link refusal from OUR cloud host), the thread must stay inert.
+test('plain TurboWarp claim: no session + idle st runs the same claim thread; a server refusal keeps it inert', { skip: !vmAvailable && 'no scratch-vm install (SCRATCHVM_MODULES)' }, async (t) => {
+  const { codec, get, set, wait } = await runClaimFlow(t);
+  await wait(500);      // let the flag-time scratch-mode burst start (the headless VM is scratch-like)
+  set('tw_ok', 1);      // NOW pretend this run is on PLAIN turbowarp.org (a real plain-TW load has
+  set('cq_state', 0);   // tw_ok = 1 from the flag; resetting here simulates that fresh load exactly)
+  set('☁ cq', '0');
+  set('☁ st', '0');     // idle: no server has ever said anything on TurboWarp's default cloud
+  await wait(1000);     // the claim thread's elif branch (fallback == 1, st idle) must fire
+  const claim = codec.parseClaimRequest(get('☁ cq'));
+  assert.ok(claim, `cq was written on plain TurboWarp too: ${JSON.stringify(get('☁ cq'))}`);
+  const { nonce } = claim;
+  const tw = 'turbowarp.org/1452639247?cloud_host=wss://abc123.scratch-browser.roow.us';
+  const mirror = 'scratch-browser.roow.us/play/AbCdEfGhIjKlMnOpQrStUv';
+  for (const value of [...codec.chunkAnswer('link', nonce, tw), ...codec.chunkAnswer('mirror', nonce, mirror)]) {
+    set('☁ cr', value);
+    await wait(300);
+  }
+  await wait(300);
+  assert.deepEqual([...(get('copy_link') ?? [])], [tw, mirror], 'the links land in the monitor, TurboWarp first');
+  assert.equal(get('cq_state'), 2);
+});
+
+test('plain TurboWarp: when the server HAS spoken (busy refusal), the claim thread stays inert', { skip: !vmAvailable && 'no scratch-vm install (SCRATCHVM_MODULES)' }, async (t) => {
+  const { get, set, wait } = await runClaimFlow(t);
+  await wait(500);      // the flag-time scratch-mode burst
+  set('tw_ok', 1);      // plain TurboWarp WITH a claimed link whose session was refused (busy):
+  set('cq_state', 0);   // the claim thread must NOT start (cq would go to OUR cloud host, where no
+  set('☁ cq', '0');     // bridge listens -- claiming never happens through the use interface)
+  set('☁ st', 'all sessions are busy right now - grab a fresh link from the website in a moment');
+  await wait(4000);
+  assert.equal(get('cq_state'), 0, 'the claim thread never started');
+  assert.ok(get('☁ cq') === '0', `cq stayed unwritten (got ${JSON.stringify(get('☁ cq'))})`);
 });

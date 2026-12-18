@@ -4,8 +4,26 @@ The server hosts private headless-Chromium sessions, one per connection. For a P
 the question is not "who has the password" (see the two postures below) but "who gets one of the
 few slots". The claim gate answers both: a small web page hands out temporary, personal links, and
 the WebSocket server admits only connections that carry one. (There is a fourth door for visitors
-who never leave scratch.mit.edu — the Scratch-cloud claim bridge, [docs/scratch-bridge.md](scratch-bridge.md),
-which relays the handshake through Scratch's own cloud variables.)
+who never leave the project's PUBLIC links — the claim bridge, [docs/scratch-bridge.md](scratch-bridge.md),
+which relays the handshake through the cloud variables of the PLAIN `turbowarp.org/<id>` and
+`scratch.mit.edu/projects/<id>` pages.)
+
+## The two interfaces (the shipped flow)
+
+- **CLAIM = the project WITHOUT a cloud host.** Plain `turbowarp.org/1452639247` and
+  `https://scratch.mit.edu/projects/1452639247`. Loading either runs the claim screen: the project
+  writes a claim request to `☁ cq` and the bridge (listening on TurboWarp's default cloud AND on
+  Scratch's clouddata) answers with the two personal links in the `copy_link` monitor. The `/claim`
+  page is the second claim door (2 h TTL); the bridge-minted keys live 30 minutes (anti-hogging).
+- **USE = the project WITH the cloud host.** `turbowarp.org/1452639247?cloud_host=wss://<key>.scratch-browser.roow.us`
+  (plus the `extension=` URLs) — only for browsing with an ALREADY-CLAIMED key; the key travels in
+  the hostname.
+- **The separation is enforced, not polite:** the cloud-host (use) link never mints for a keyless
+  connection — `AUTO_CLAIM_TTL_MIN` ships as `0` (auto-claim OFF). A keyless connection to the
+  cloud host is refused exactly like a bad token ("this link needs a fresh session from the
+  website"), so the only ways to mint are the bridge (on the plain links) and the `/claim` page.
+  The auto-claim code stays for an explicitly-configured alternative flow: set
+  `AUTO_CLAIM_TTL_MIN=<minutes>` to mint for tokenless connections again.
 
 ## The flow
 
@@ -61,17 +79,19 @@ treated as claim keys:
 Deeper subdomains (`a.b.<base>`) are not first-label keys either (the DNS wildcard only covers
 one level).
 
-**Auto-claim: zero clicks.** A connection that presents NO claim at all -- the apex, a plain host,
-no `?t=` -- is not turned away when the server has a free slot: the server AUTO-MINTS a claim for
-it, binds it, and sends the two links (below) in the same frame the visitor's session starts. The
-visitor gets browsing with zero clicks; the minted token is what goes into the link hostnames. An
-auto-minted token's TTL is `AUTO_CLAIM_TTL_MIN` minutes (default 30) instead of the hand-claimed
-`CLAIM_TTL_HOURS` -- the anti-hogging window: the short-lived link dies on its own and frees the
-slot, while a deliberately claimed link keeps the full TTL. When every slot is taken the
-tokenless visitor gets exactly today's refusal (the polite busy `☁ st`, close 4003) and NOTHING
-is minted; the `POST /claim` 503 flow is unchanged. `AUTO_CLAIM_TTL_MIN=0` turns auto-claim off
-(tokenless connections are refused as before). Capacity is respected exactly like any other mint:
-the store's `allocate({ ttlMs })` override gives only the auto-minted token the short lifetime.
+**Auto-claim: zero clicks (OFF by default — the alternative flow).** A connection that presents NO
+claim at all -- the apex, a plain host, no `?t=` -- can be AUTO-MINTED a claim when the server has
+a free slot: the server mints, binds, and sends the two links (below) in the same frame the
+visitor's session starts. An auto-minted token's TTL is `AUTO_CLAIM_TTL_MIN` minutes instead of
+the hand-claimed `CLAIM_TTL_HOURS` -- the anti-hogging window. When every slot is taken the
+tokenless visitor gets exactly the polite busy `☁ st` refusal (close 4003) and NOTHING is minted;
+the `POST /claim` 503 flow is unchanged. **The shipped default is `AUTO_CLAIM_TTL_MIN=0` (off):**
+the use interface must not mint for keyless connections -- claiming happens exclusively through
+the bridge on the plain links and the `/claim` page, and a tokenless connection to the cloud host
+is refused exactly like a bad token. Set `AUTO_CLAIM_TTL_MIN` explicitly to run this as an
+ALTERNATIVE flow (it contradicts the bridge-claiming separation, so it is a deliberate choice, not
+a default). Capacity is respected exactly like any other mint: the store's
+`allocate({ ttlMs })` override gives only the auto-minted token the short lifetime.
 
 ## The two links and the TurboWarp link (`☁ link` + `☁ l2`)
 
@@ -162,7 +182,7 @@ finally gets admitted answers it and the user sees the link appear.
 | `CLAIM_GRACE_SECONDS`| `60`    | Reload grace after a connection closes.                        |
 | `CLAIM_RESERVE`      | `0`     | Slots kept back from claiming (see the private posture below). |
 | `WILDCARD_BASE`      | `scratch-browser.roow.us` | With `CLAIMS=1`: the domain whose wildcard host carries the claim key (`<token>.<WILDCARD_BASE>`); the apex and the reserved `cloud` label are never keys. |
-| `AUTO_CLAIM_TTL_MIN` | `30`    | With `CLAIMS=1`: minutes an AUTO-MINTED token lives (the anti-hogging window). `0` = auto-claim off (tokenless connections are refused as before). |
+| `AUTO_CLAIM_TTL_MIN` | `0` (off) | With `CLAIMS=1`: minutes an AUTO-MINTED token lives (the anti-hogging window). The shipped default `0` = auto-claim OFF (a keyless connection to the cloud host is refused like a bad token; claiming happens exclusively through the bridge on the plain links and the `/claim` page). Set it to run the alternative zero-click flow. |
 | `TURBOWARP_PROJECT_ID` | `1452639247` | The project in the TurboWarp share links (`turbowarp.org/<id>?cloud_host=wss://<token>.<WILDCARD_BASE>`) sent with every minted claim. |
 | `PUBLIC_URL`         | unset   | With `CLAIMS=1`: scheme + host for the mirror links minted by the auto-claim and the `c` event (e.g. `https://browser.example.com`). Default: the connection's Host header (`http://`, or `https://` behind a proxy that sends `x-forwarded-proto`). |
 | `BRIDGE_SECRET`      | unset   | With `CLAIMS=1`: when set, `POST /bridge/mint` with that secret (the Scratch-cloud claim bridge, [docs/scratch-bridge.md](scratch-bridge.md)) mints from this store — same capacity, a shorter per-mint TTL. Unset or wrong: the endpoint is 404. |

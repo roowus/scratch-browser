@@ -222,7 +222,11 @@ var cr_part = 0;            # parsed part / total of the answer's chunking
 var cr_total = 0;
 var cr_pay = "";            # decoded payload of the chunk being handled
 var cr_kind = "";           # the answer kind currently being collected ("link" / "mirror")
-var cr_first_done = 0;      # 0 while the copy_link stub ("claiming...") has not been replaced yet
+var cr_link_done = 0;       # 1 once the TurboWarp-link answer completed (it can never complete twice,
+                            # so a replayed / stale answer can never add a second copy)
+var cr_mirror_done = 0;     # same for the mirror answer
+var link_tw = "";           # the decoded TurboWarp link ("" until its answer completed)
+var link_mirror = "";       # the decoded mirror link ("" until its answer completed)
 list cr_chunks;             # the collected chunks of the answer kind being assembled
 var dec_src = "";           # the digit string dec_pairs reads (cr, or a joined payload)
 var dec_out = "";           # dec_pairs result
@@ -682,7 +686,11 @@ proc draw_scratch_screen {
     if cq_state == 1 {
         text_center 250, "claiming a session for you...", 1;
         text_center 300, "your links will appear in the list below.", 1;
-        text_center 340, "nothing happening? make sure you are signed in to scratch.", 1;
+        if tw_ok == 0 {
+            text_center 340, "nothing happening? make sure you are signed in to scratch.", 1;
+        } else {
+            text_center 340, "nothing happening? reload in a minute.", 1;
+        }
     } elif cq_state == 2 {
         text_center 250, "your links are in the list - open one", 2;
         text_center 310, "the first opens the browser on turbowarp;", 1;
@@ -694,18 +702,28 @@ proc draw_scratch_screen {
         text_center 250, "claiming a session for you...", 1;
     }
     # The bridge may be offline entirely: the old advice still holds (never selectable, but honest).
-    text 12, 690, "no bridge? the real thing also runs at " & tw_link, 1, 118, 0;
+    # Scratch only: on PLAIN TurboWarp the visitor is already AT tw_link (the claim screen there IS
+    # the real thing waiting for the bridge), so the line would tell them where they already are.
+    if tw_ok == 0 {
+        text 12, 690, "no bridge? the real thing also runs at " & tw_link, 1, 118, 0;
+    }
 }
 
 # Every symbol is a 2-digit code (10..83) into symtab. dec_pairs decodes digits [from..to] of
 # dec_src into dec_out; an out-of-table code contributes nothing (the bridge never sends one).
+# An ODD tail (a range that runs off the end of dec_src) contributes nothing either: its last
+# "pair" would read dec_src[i + 1] = "" which casts to 0 -- code d * 10 + 0 can still land IN the
+# table (e.g. "1" + "" -> 10 = "a") and silently invent a phantom character. Only complete pairs
+# whose second digit really exists are decoded.
 proc dec_pairs a, b {
     dec_out = "";
     local i = $a;
-    repeat ($b - $a + 1) / 2 {
-        local code = dec_src[i] * 10 + dec_src[i + 1];
-        if code >= 10 and code <= 83 {
-            dec_out &= symtab[code - 9];
+    repeat floor(($b - $a + 1) / 2) {
+        if not (dec_src[i + 1] == "") {
+            local code = dec_src[i] * 10 + dec_src[i + 1];
+            if code >= 10 and code <= 83 {
+                dec_out &= symtab[code - 9];
+            }
         }
         i += 2;
     }
@@ -726,20 +744,35 @@ proc cq_send {
     cq_echo = cq;                      # the read keeps goboscript from dropping `cq`
 }
 
+# The ONLY writer of the copy_link monitor (the render loop's ☁ link watcher is gated to TurboWarp).
+# The list is never appended to: it is DELETED and rebuilt from the arguments in one thread step (no
+# yield in between, so no other thread can interleave a delete or an add). An empty $item2 adds one
+# item. This is what keeps the monitor intentional at all times: one status item while claiming or
+# busy, exactly the two links on success, never junk, never a stale mix.
+proc cq_show_list item1, item2 {
+    delete copy_link;
+    add $item1 to copy_link;
+    if $item2 != "" {
+        add $item2 to copy_link;
+    }
+}
+
 # A fresh attempt: new nonce (timer-based + a bump counter, 8 digits, no zero lead), the monitor
 # reset, and the current `cr` marked seen so a stale answer from another visitor is ignored.
 proc cq_restart {
     cq_cnt++;
     cq_nonce = (floor(timer() * 1000) + cq_cnt * 7919) % 90000000 + 10000000;
     cr_kind = "";
-    cr_first_done = 0;
+    cr_link_done = 0;
+    cr_mirror_done = 0;
+    link_tw = "";
+    link_mirror = "";
     delete cr_chunks;
     cq_seen = cr;
     cq_n = 0;
     cq_t = 0;
     cq_state = 1;
-    delete copy_link;
-    add "claiming a session..." to copy_link;   # the monitor shows the list is alive
+    cq_show_list "claiming a session...", "";
     draw_scratch_screen;
     cq_send;
 }
@@ -749,6 +782,7 @@ proc cr_handle {
     if cr_nonce == cq_nonce and cq_state == 1 {
         if cr_kw == "busy" {
             cq_state = 3;
+            cq_show_list "all sessions are busy - try later", "";
             draw_scratch_screen;
         } else {
             # Each answer kind collects separately: a new kind (link -> mirror) starts a fresh list.
@@ -756,28 +790,63 @@ proc cr_handle {
                 cr_kind = cr_kw;
                 delete cr_chunks;
             }
-            # Chunks of one kind arrive in order (the bridge paces every write), so collecting is
-            # a plain append; complete when the count matches the answer's declared total. Each
-            # chunk arrives DECODED (cr_pay), so completing is a plain text join -- no second decode.
-            add cr_pay to cr_chunks;
-            if length cr_chunks == cr_total {
-                scr_join = "";
-                local i = 1;
-                repeat cr_total {
-                    scr_join &= cr_chunks[i];
-                    i++;
+            # A kind that already completed is DONE: a replayed or duplicated answer for the same
+            # kind is dropped here, so nothing can ever be added twice.
+            local collecting = 0;
+            if cr_kw == "link" and cr_link_done == 0 {
+                collecting = 1;
+            }
+            if cr_kw == "mirror" and cr_mirror_done == 0 {
+                collecting = 1;
+            }
+            if collecting == 1 {
+                # Chunks arrive IN ORDER (the bridge paces every write), so ONLY the next expected
+                # part is accepted -- a duplicate or out-of-order chunk is dropped, never appended.
+                # A fresh part 1 RESETS the collection ("last part 1 wins"): junk `cr` writes are a
+                # documented reality of a public cloud variable (docs/scratch-bridge.md "Trust"), and
+                # a junk part 1 that slipped in before the bridge's real one must not poison the
+                # assembled link -- the bridge's own part 1 (it paces its writes, so it comes later)
+                # starts the kind over. Each chunk arrives DECODED (cr_pay), so completing is a plain
+                # text join.
+                if cr_part == 1 {
+                    delete cr_chunks;
                 }
-                if cr_first_done == 0 {
-                    delete copy_link;  # the first completed kind REPLACES the "claiming..." stub
-                    cr_first_done = 1;
+                if cr_part == length cr_chunks + 1 {
+                    add cr_pay to cr_chunks;
+                    if length cr_chunks == cr_total {
+                        scr_join = "";
+                        local i = 1;
+                        repeat cr_total {
+                            scr_join &= cr_chunks[i];
+                            i++;
+                        }
+                        # An empty assembly (an empty payload chunk for our nonce, written by a troll)
+                        # must not consume the kind's one completion: only a real link marks it done.
+                        if scr_join != "" {
+                            if cr_kw == "link" {
+                                cr_link_done = 1;
+                                link_tw = scr_join;
+                            } else {
+                                cr_mirror_done = 1;
+                                link_mirror = scr_join;
+                            }
+                        }
+                    }
                 }
-                add scr_join to copy_link;
-                # Both kinds done? The bridge writes the TurboWarp link FIRST, then the mirror, so
-                # the screen shows success only when BOTH links are in the list.
-                if length copy_link == 2 {
-                    cq_state = 2;
-                    draw_scratch_screen;
-                }
+            }
+            # The monitor is REBUILT from state after every completion -- TurboWarp link first,
+            # mirror second -- and only when a link actually exists (the "claiming..." stub stays
+            # untouched while nothing has arrived yet).
+            if link_tw != "" {
+                cq_show_list link_tw, link_mirror;
+            } elif link_mirror != "" {
+                cq_show_list link_mirror, "";
+            }
+            # Both kinds done? The bridge writes the TurboWarp link FIRST, then the mirror, so
+            # the screen shows success only when BOTH links are decoded.
+            if link_tw != "" and link_mirror != "" {
+                cq_state = 2;
+                draw_scratch_screen;
             }
         }
     }
@@ -785,7 +854,9 @@ proc cr_handle {
 
 # Parse the raw `cr` value positionally (docs/scratch-bridge.md "Message framing"): the first 10
 # digits identify the keyword ("link," / "busy," / the "mirro" head of "mirror,"), then the fixed
-# offsets per kind, then the payload digits to the end.
+# offsets per kind, then the payload digits to the end. The "," separators are VALIDATED at their
+# fixed positions (each is code 83): anyone can write junk into `cr`, and a value that does not
+# match the framing EXACTLY must be ignored, never half-decoded into a phantom link.
 proc cr_parse {
     local head = cr[1] & cr[2] & cr[3] & cr[4] & cr[5] & cr[6] & cr[7] & cr[8] & cr[9] & cr[10];
     cr_kw = "";
@@ -795,31 +866,49 @@ proc cr_parse {
     cr_pay = "";
     dec_src = cr;
     if head == "2118232083" and length cr >= 37 {           # encode("link,")
-        dec_pairs 11, 26;
-        cr_nonce = dec_out;
-        dec_pairs 29, 30;
-        cr_part = dec_out + 0;
-        dec_pairs 33, 34;
-        cr_total = dec_out + 0;
-        cr_kw = "link";
-        dec_src = cr;
-        dec_pairs 37, length cr;
-        cr_pay = dec_out;
+        dec_pairs 27, 28;                                   # the "," after the nonce
+        if dec_out == "," {
+            dec_pairs 31, 32;                               # the "," after the part
+            if dec_out == "," {
+                dec_pairs 35, 36;                           # the "," after the total
+                if dec_out == "," {
+                    dec_pairs 11, 26;
+                    cr_nonce = dec_out;
+                    dec_pairs 29, 30;
+                    cr_part = dec_out + 0;
+                    dec_pairs 33, 34;
+                    cr_total = dec_out + 0;
+                    cr_kw = "link";
+                    dec_src = cr;
+                    dec_pairs 37, length cr;
+                    cr_pay = dec_out;
+                }
+            }
+        }
     } elif head == "1130283483" and length cr == 26 {       # encode("busy,")
         dec_pairs 11, 26;
         cr_nonce = dec_out;
         cr_kw = "busy";
     } elif head == "2218272724" and length cr >= 41 {       # encode("mirro") - head of "mirror,"
-        dec_pairs 15, 30;
-        cr_nonce = dec_out;
-        dec_pairs 33, 34;
-        cr_part = dec_out + 0;
-        dec_pairs 37, 38;
-        cr_total = dec_out + 0;
-        cr_kw = "mirror";
-        dec_src = cr;
-        dec_pairs 41, length cr;
-        cr_pay = dec_out;
+        dec_pairs 31, 32;
+        if dec_out == "," {
+            dec_pairs 35, 36;
+            if dec_out == "," {
+                dec_pairs 39, 40;
+                if dec_out == "," {
+                    dec_pairs 15, 30;
+                    cr_nonce = dec_out;
+                    dec_pairs 33, 34;
+                    cr_part = dec_out + 0;
+                    dec_pairs 37, 38;
+                    cr_total = dec_out + 0;
+                    cr_kw = "mirror";
+                    dec_src = cr;
+                    dec_pairs 41, length cr;
+                    cr_pay = dec_out;
+                }
+            }
+        }
     }
     if cr_kw != "" {
         cr_handle;
@@ -1136,8 +1225,13 @@ onflag {
             fb_st = st;
             draw_fb_status;         # the server said something new while we wait ("server full", "loading 40% ...")
         }
-        if link != my_link {
+        if tw_ok == 1 and link != my_link {
             my_link = link;         # the server minted (or refreshed) our personal link (☁ link, docs/claiming.md)
+                                    # TurboWarp ONLY: on scratch.mit.edu ☁ link never carries anything (it stays
+                                    # "0"), and this delete + add would clobber the claim screen's managed
+                                    # monitor contents (cq_show_list owns the list there) -- the "0" also
+                                    # raced the claim thread's own delete + add. The claim thread owns
+                                    # copy_link on Scratch (docs/scratch-bridge.md).
             delete copy_link;
             add my_link to copy_link;   # the `copy_link` list monitor (visible on the Scratch build) is DOM
                                         # text: the one place a visitor can select and copy the minted link
@@ -1685,14 +1779,26 @@ onflag {
     }
 }
 
-# --------------------------------- thread D: the Scratch-cloud claim loop --------------------------------
-# scratch.mit.edu only (docs/scratch-bridge.md): writes the encoded claim request to `cq`, polls
-# `cr` for the bridge's answer, fills the copy_link monitor. In TurboWarp (tw_ok == 1) this thread
-# is inert -- the server answers claims on its own cloud connection there. The claim loop's writes
-# and the poll are its OWN thread so a slow frame draw can never delay the handshake.
+# --------------------------------- thread D: the claim loop (Scratch + plain TurboWarp) ------------------
+# Writes the encoded claim request to `cq`, polls `cr` for the bridge's answer, fills the copy_link
+# monitor (docs/scratch-bridge.md). TWO hosts run it:
+#   - scratch.mit.edu (tw_ok == 0): always -- the cloud variables reach Scratch's clouddata, where
+#     the BRIDGE listens.
+#   - PLAIN TurboWarp, turbowarp.org/<id> with NO cloud_host (tw_ok == 1, fallback == 1, st idle):
+#     there the variables reach TurboWarp's DEFAULT cloud for Scratch-id projects
+#     (clouddata.turbowarp.org), which the bridge listens to as well -- claiming a session for
+#     visitors who never leave turbowarp.org. The connection HAS a session whenever a server ever
+#     talks to us (frames flow -> fallback clears; a refusal sets st to its reason -- busy or
+#     "needs a fresh session"), so the claim thread only runs while NO server has said anything at
+#     all: on the plain link that never resolves, and the claim screen takes over the stage. On
+#     TurboWarp WITH a cloud_host the cq write would go to OUR server (which ignores it -- claiming
+#     never happens there, the separation the shipped flow is built on), so the fallback keeps its
+#     own busy/`press C` screen.
 onflag {
     forever {
         if tw_ok == 0 {
+            scratch_claim;
+        } elif fallback == 1 and (st == "" or st == "0" or st == "waiting for the project...") {
             scratch_claim;
         }
         wait 0.1;
