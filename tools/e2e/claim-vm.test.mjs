@@ -65,9 +65,17 @@ test('scratch claim: link + mirror answers decode into copy_link in order, state
   const { codec, get, set, wait } = await runClaimFlow(t);
   await wait(1500);
   const { nonce } = codec.parseClaimRequest(get('☁ cq'));
-  const tw = 'turbowarp.org/1452639247?cloud_host=wss://abc123.scratch-browser.roow.us&extension=https://scratch-browser.roow.us/ext/audio-extension.js';
+  // The link is LONG on purpose: long enough that chunks 1 and 2 are BOTH exactly 256 digits.
+  // That is the real bridge's shape for the production link, and it once exposed a live bug: the
+  // claim poll's bare `cr == cq_seen` change detection goes through Scratch's NUMERIC comparison,
+  // under which two 256-digit strings differing only at digit 29 are the SAME double -- chunk 2 was
+  // silently "unchanged", never parsed, and the TurboWarp link never assembled (mirror only). The
+  // poll now compares with a "x" & prefix (string comparison), which this length regression-pins.
+  const tw = 'turbowarp.org/1452639247?cloud_host=wss://abc123.scratch-browser.roow.us&extension=https://scratch-browser.roow.us/ext/audio-extension.js&x=' + 'r'.repeat(110);
   const mirror = 'scratch-browser.roow.us/play/AbCdEfGhIjKlMnOpQrStUv';
-  for (const value of [...codec.chunkAnswer('link', nonce, tw), ...codec.chunkAnswer('mirror', nonce, mirror)]) {
+  const linkChunks = codec.chunkAnswer('link', nonce, tw);
+  assert.equal(linkChunks.filter((c) => c.length === 256).length, 2, `chunks 1+2 are both max-length (256): ${linkChunks.map((c) => c.length)}`);
+  for (const value of [...linkChunks, ...codec.chunkAnswer('mirror', nonce, mirror)]) {
     set('☁ cr', value);
     await wait(300); // the claim loop polls every 0.1 s
   }

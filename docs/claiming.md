@@ -67,9 +67,10 @@ store rules as a `?t=` token:
   silently becomes a fresh session;
 - valid-but-busy (the race of unspent tokens) gets the busy status.
 
-The key is case-SENSITIVE (base64url tokens keep their case; only the base suffix is matched
-case-insensitively, and a port or trailing dot is stripped). `?t=` and the hostname both work on
-the same connection; when both are present the explicit query token wins. Two hostnames are NEVER
+The key is matched CASE-INSENSITIVELY: browsers lowercase the Host header (hostnames are
+case-insensitive on the wire), so a mixed-case base64url token in the hostname always arrives
+lowercased and an exact match would refuse every real browser (verified live 2026-12). The `?t=`
+query path keeps exact matching; a port or trailing dot is stripped. Two hostnames are NEVER
 treated as claim keys:
 
 - **the apex** (`scratch-browser.roow.us` with no label), and

@@ -132,9 +132,12 @@ lists them in that order: TurboWarp first, mirror second.
 ## The handshake
 
 1. **Claim (project).** On scratch.mit.edu the green flag draws the claim screen and the claim
-   thread (thread D in `main.gs`) writes the claim request with a **nonce derived from the
-   millisecond timer** plus a retry counter — 8 digits, effectively collision-free for concurrent
-   visitors. `copy_link` starts as `["claiming a session..."]` so the monitor visibly exists.
+   thread (thread D in `main.gs`) writes the claim request with a **nonce of 8 random digits**
+   (`random()`, seeded per session) — the original timer-derived derivation was a LIVE BUG: every
+   fresh page runs its first claim at `timer ≈ FALLBACK_SECS`, so every visitor's first "random"
+   nonce was one of the same few values and the bridge's one-claim-per-nonce dedupe silently ate
+   the claims of everyone who loaded the page after someone else. `copy_link` starts as
+   `["claiming a session..."]` so the monitor visibly exists.
 2. **Retry.** The request is re-written every ~3 s (Scratch paces cloud writes harder than
    TurboWarp; several visitors share the ONE `cq` variable, so overwrites are expected). After ~30
    s without an answer the project **regenerates the nonce** and starts over — this also escapes a

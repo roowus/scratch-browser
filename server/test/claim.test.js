@@ -577,6 +577,29 @@ test('admission via the Host header: a LIVE claim in the hostname connects and g
   }
 });
 
+test('admission via the Host header: a LOWERCASED hostname (a real browser lowercases the Host) matches a mixed-case token', async () => {
+  // Browsers send the Host header LOWERCASED (hostnames are case-insensitive on the wire), so the
+  // key from `wss://<token>.<base>` always arrives lowercased. The hostname path must therefore
+  // match the stored token case-INSENSITIVELY -- an exact match refused every real browser
+  // (verified live 2026-12; the older tests only passed synthetic mixed-case Host headers).
+  const h = await harness({ capacity: 1, wildcardBase: 'scratch-browser.roow.us' });
+  try {
+    const token = h.store.allocate().token;
+    assert.notEqual(token, token.toLowerCase(), 'the minted token is mixed-case (base64url)');
+    const ws = connectWithHost(`${token.toLowerCase()}.scratch-browser.roow.us`, h.wsUrlWithHost());
+    await once(ws, 'open');
+    ws.send(JSON.stringify({ method: 'handshake', project_id: '1', user: 'visitor' }) + '\n');
+    ws.send(JSON.stringify({ method: 'set', name: '☁ ev', value: '1,h,1,64,48,3' }) + '\n');
+    const t0 = Date.now();
+    while (h.fake.started === 0 && Date.now() - t0 < 4000) await sleep(10);
+    assert.equal(h.fake.started, 1, 'the lowercased hostname key admitted the connection');
+    assert.equal(h.store.stats().live, 1);
+    ws.close();
+  } finally {
+    await h.close();
+  }
+});
+
 test('admission via the Host header: an UNKNOWN or BOGUS label is refused exactly like a bad token', async () => {
   const h = await harness({ capacity: 2, wildcardBase: 'scratch-browser.roow.us' });
   try {

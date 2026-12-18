@@ -757,11 +757,20 @@ proc cq_show_list item1, item2 {
     }
 }
 
-# A fresh attempt: new nonce (timer-based + a bump counter, 8 digits, no zero lead), the monitor
-# reset, and the current `cr` marked seen so a stale answer from another visitor is ignored.
+# A fresh attempt: new nonce (8 RANDOM digits, no zero lead), the monitor reset, and the current
+# `cr` marked seen so a stale answer from another visitor is ignored.
+# The nonce must be random() per session -- the old timer-derived formula COLLIDED: every fresh page
+# runs its first claim at timer ~= FALLBACK_SECS, so every visitor's first "random" nonce was the
+# same few values (100139xx...) and the bridge's one-claim-per-nonce dedupe silently ATE the claims
+# of everyone who loaded the page after someone else (verified live 2026-12: a second visitor sat on
+# "claiming..." forever while the bridge logged "already answered"). random() is Math.random per
+# session on both Scratch and TurboWarp, so two visitors collide with probability ~1e-8.
 proc cq_restart {
     cq_cnt++;
-    cq_nonce = (floor(timer() * 1000) + cq_cnt * 7919) % 90000000 + 10000000;
+    cq_nonce = random(1, 9);
+    repeat 7 {
+        cq_nonce &= random(0, 9);
+    }
     cr_kind = "";
     cr_link_done = 0;
     cr_mirror_done = 0;
@@ -926,7 +935,12 @@ proc scratch_claim {
     }
     cq_echo = cq;                          # the read keeps goboscript from dropping `cq`
     if cq_state == 1 {
-        if not (cr == cq_seen) {
+        # Change detection MUST compare as STRINGS (the "x" & prefix makes both operands non-numeric).
+        # A bare `cr == cq_seen` goes through Scratch's NUMERIC comparison: two long digit strings
+        # (the 256-digit link chunks differ only at digit 29) parse to the SAME double -- chunk 2
+        # then looks "unchanged" and is silently skipped, so the multi-chunk TurboWarp link never
+        # assembles (verified live 2026-12; the mirror, a different length, always got through).
+        if not ("x" & cr == "x" & cq_seen) {
             cq_seen = cr;
             cr_parse;                      # -> cr_handle on a well-formed message
         }

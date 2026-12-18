@@ -24,7 +24,16 @@ import { renderPlayer } from './player.js';
 export const TOKEN_BYTES = 16;
 
 export function mintToken() {
-  return crypto.randomBytes(TOKEN_BYTES).toString('base64url');
+  // Re-roll while the token would START with '-' or '_': base64url tokens travel IN THE HOSTNAME
+  // (`wss://<token>.<base>`), and a label starting with '-' is an invalid hostname that resolvers
+  // refuse before the wildcard record is ever consulted (verified live 2026-12) -- the minted use
+  // link would then simply never connect. Underscore-leading labels resolve here but are refused by
+  // some strict resolvers, so they re-roll too. ~3% of rolls re-roll; the entropy is unchanged.
+  let token = crypto.randomBytes(TOKEN_BYTES).toString('base64url');
+  while (token.startsWith('-') || token.startsWith('_')) {
+    token = crypto.randomBytes(TOKEN_BYTES).toString('base64url');
+  }
+  return token;
 }
 
 /**
@@ -53,7 +62,7 @@ export function wildcardKey(hostHeader, wildcardBase) {
   if (!h.toLowerCase().endsWith(`.${base}`)) return null; // plain host, or the apex (no label)
   const key = h.slice(0, h.length - base.length - 1);
   if (key === '' || key.includes('.')) return null;
-  return key; // the key keeps its ORIGINAL case: tokens are case-sensitive base64url
+  return key; // the key keeps its ORIGINAL case (browsers lowercase it on the wire; the store's useWildcard matches case-insensitively)
 }
 
 /**
@@ -135,6 +144,31 @@ export function createClaimStore({ capacity = 1, ttlMs = 2 * 3_600_000, graceMs 
         rec.conn = null;
         rec.closedAt = now();
       }
+    },
+    /**
+     * Bind a claim key that travelled IN THE HOSTNAME. Browsers lowercase the Host header
+     * (hostnames are case-insensitive on the wire), so a mixed-case base64url token in
+     * `wss://<token>.<base>` always arrives lowercased and an exact `use()` would never match --
+     * every REAL-browser hostname admission was refused as "invalid" (verified live 2026-12; the
+     * earlier tests only ever passed synthetic Host headers with preserved case). The hostname
+     * path therefore matches CASE-INSENSITIVELY against the stored tokens (a 22-char base64url
+     * token keeps ~116 bits of entropy under case folding -- still unguessable); the `?t=` query
+     * path keeps exact matching. A case collision between two live tokens is impossible in
+     * practice (128-bit random).
+     */
+    useWildcard(key, conn) {
+      const t = now();
+      prune(t);
+      const lower = String(key ?? '').toLowerCase();
+      let found = null;
+      for (const token of tokens.keys()) {
+        if (token.toLowerCase() === lower) {
+          found = token;
+          break;
+        }
+      }
+      if (!found) return { ok: false, reason: 'invalid' };
+      return this.use(found, conn);
     },
     /** Read-only check for serving /play/<token>: may this token still be used? */
     check(token) {
@@ -227,6 +261,7 @@ export function admitConnection(store, conn, { closeDelayMs = 2000, log = undefi
   };
 
   let token = null;
+  let fromHostname = false;
   try {
     token = new URL(conn.request?.url ?? '/', 'http://localhost').searchParams.get('t');
   } catch {
@@ -239,7 +274,10 @@ export function admitConnection(store, conn, { closeDelayMs = 2000, log = undefi
       log?.('refused a connection (the reserved "cloud" hostname is not a claim key)');
       return refuse(FRESH_STATUS);
     }
-    if (key) token = key; // a candidate claim token in the hostname; the store judges it below
+    if (key) {
+      token = key; // a candidate claim token in the hostname; the store judges it below
+      fromHostname = true; // the browser lowercased it: the store must match case-insensitively
+    }
   }
 
   if (!token && autoTtlMs > 0) {
@@ -264,7 +302,7 @@ export function admitConnection(store, conn, { closeDelayMs = 2000, log = undefi
     return mint.token;
   }
 
-  const verdict = store.use(token, conn);
+  const verdict = fromHostname ? store.useWildcard(token, conn) : store.use(token, conn);
   if (verdict.ok) {
     conn.on('close', () => store.release(token, conn));
     return token;
