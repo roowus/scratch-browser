@@ -30,7 +30,7 @@ import { createPlayerHandler } from './player.js';
 import { BrowserSession, closeBrowser, heapMb } from './session.js';
 
 // Only imported (and only present at all) when AUDIO=1: the browser-audio side channel.
-let startAudioServer;
+let startAudioServer, attachAudioHub, audioCaptureMakeSession;
 let audioCaptureMakeSession;
 if (process.env.AUDIO === '1') ({ startAudioServer, attachAudioHub, audioCaptureMakeSession } = await import('./audio.js'));
 
