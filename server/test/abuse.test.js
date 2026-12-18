@@ -3,10 +3,15 @@
 
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { EventEmitter } from 'node:events';
 import { BrowserSession, FilteringProxy } from '../src/session.js';
-import { abuseContact, viaValue } from '../src/abuse.js';
+import { LiveSession } from '../src/live.js';
+import { abuseContact, createAbuseLog, viaValue } from '../src/abuse.js';
 
 let echo; // local http server that records the request headers of every hit and serves a page
 let hits;
@@ -139,4 +144,106 @@ bt('BrowserSession without a sessionId adds no marking headers', async (t) => {
   assert.ok(hit, 'the navigation reached the echo server');
   assert.equal(hit.headers.via, undefined);
   assert.equal(hit.headers['x-scratch-browser-session'], undefined);
+});
+
+// ---- the audit log (ABUSE_LOG) -----------------------------------------------------------------------
+
+function tmpFile(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'abuse-log-'));
+  const file = path.join(dir, 'abuse.jsonl');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return file;
+}
+
+const lines = (file) => fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+
+test('createAbuseLog: session start, request and session end lines carry exactly the agreed fields', (t) => {
+  const file = tmpFile(t);
+  const log = createAbuseLog(file, { now: () => 1_700_000_000_000 });
+  log.sessionStart({ sessionId: 'k3x9f', user: 'visitor', token: 'AbCdEf0123456789' });
+  log.request({ sessionId: 'k3x9f', user: 'visitor', host: 'victim.example', method: 'GET', url: 'https://victim.example/spam?form=1', via: true });
+  log.request({ sessionId: 'zz', user: null, host: 'ok.example', method: 'POST', url: 'http://ok.example/x', via: false });
+  log.sessionEnd({ sessionId: 'k3x9f', user: 'visitor' });
+  log.close();
+  const [start, req1, req2, end] = lines(file);
+  assert.deepEqual(start, { event: 'session', sessionId: 'k3x9f', user: 'visitor', token: 'AbCdEf', ts: 1_700_000_000_000 });
+  assert.deepEqual(req1, { event: 'request', sessionId: 'k3x9f', user: 'visitor', host: 'victim.example', method: 'GET', url: 'https://victim.example/spam?form=1', via: true, ts: 1_700_000_000_000 });
+  assert.equal(req2.token, undefined);
+  assert.equal(req2.user, null);
+  assert.deepEqual(end, { event: 'session_end', sessionId: 'k3x9f', user: 'visitor', ts: 1_700_000_000_000 });
+});
+
+test('createAbuseLog: a hostile handshake username is capped, never parsed as anything but a string', (t) => {
+  const file = tmpFile(t);
+  const log = createAbuseLog(file, { now: () => 7 });
+  log.sessionStart({ sessionId: 's', user: 'x'.repeat(500), token: null });
+  log.close();
+  const line = lines(file)[0];
+  assert.equal(line.user, 'x'.repeat(100));
+  assert.equal(line.token, null);
+});
+
+test('createAbuseLog: rotates to path.1 by size (one generation)', (t) => {
+  const file = tmpFile(t);
+  const log = createAbuseLog(file, { maxBytes: 200, now: () => 1 });
+  for (let i = 0; i < 30; i++) log.request({ sessionId: 's', user: 'u', host: 'h.example', method: 'GET', url: `https://h.example/${i}`, via: true });
+  log.close();
+  assert.ok(fs.existsSync(`${file}.1`), 'the previous generation exists');
+  assert.ok(fs.statSync(file).size <= 200 + 200, 'the live file stays near the cap');
+  // both generations parse
+  for (const f of [file, `${file}.1`]) for (const l of lines(f)) assert.equal(l.event, 'request');
+});
+
+test('createAbuseLog: a write failure (unwritable path) never throws', () => {
+  const log = createAbuseLog('/proc/nonexistent-dir/abuse.jsonl', { now: () => 1 });
+  assert.doesNotThrow(() => {
+    log.sessionStart({ sessionId: 's', user: 'u', token: 't' });
+    log.request({ sessionId: 's', user: 'u', host: 'h', method: 'GET', url: 'https://h/', via: true });
+    log.close();
+  });
+});
+
+test('LiveSession logs session start (with the handshake user and token prefix) and end via the abuse log', async () => {
+  const entries = [];
+  const abuse = {
+    sessionStart: (e) => entries.push({ kind: 'start', ...e }),
+    request: (e) => entries.push({ kind: 'request', ...e }),
+    sessionEnd: (e) => entries.push({ kind: 'end', ...e }),
+  };
+  const fake = new EventEmitter();
+  fake.send = () => {};
+  fake.user = null;
+  const live = new LiveSession(fake, { makeSession: () => new EventEmitter(), settleMs: 0, sessionId: 'abc12', token: 'ZxYwVuTsRq', abuse });
+  fake.user = 'somevisitor';
+  fake.emit('ready', { projectId: '1', user: 'somevisitor' });
+  live.close();
+  const start = entries.find((e) => e.kind === 'start');
+  const end = entries.find((e) => e.kind === 'end');
+  // (the first-6-chars truncation of the token is createAbuseLog's job — covered above; live.js passes it whole)
+  assert.deepEqual(start, { kind: 'start', sessionId: 'abc12', user: 'somevisitor', token: 'ZxYwVuTsRq' });
+  assert.deepEqual(end, { kind: 'end', sessionId: 'abc12', user: 'somevisitor' });
+});
+
+test('LiveSession without an abuse logger logs nothing and passes no audit to the browser session', async () => {
+  const seen = [];
+  const fake = new EventEmitter();
+  fake.send = () => {};
+  fake.user = 'v';
+  const makeSession = (opts) => {
+    seen.push(opts);
+    const s = new EventEmitter();
+    s.close = async () => {}; // close() calls session.close('connection closed')
+    return s;
+  };
+  const live = new LiveSession(fake, { makeSession, settleMs: 0, sessionId: 'abc12' });
+  fake.emit('ready', { projectId: '1', user: 'v' });
+  // start a browser session the way #hello does (call the internal resize through a hello event is heavy; call the session start path via setView substitute is not needed: just check the plumbing options by triggering #resize through the hello handler)
+  fake.emit('set', '☁ ev', `1,h,1,320,240,1`);
+  await new Promise((r) => setTimeout(r, 30));
+  live.close();
+  const opts = seen[0];
+  assert.ok(opts, 'a browser session was created');
+  assert.equal(opts.sessionId, 'abc12');
+  assert.equal(opts.user, 'v');
+  assert.equal(opts.audit, null);
 });

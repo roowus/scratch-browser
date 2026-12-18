@@ -27,7 +27,11 @@ const MAX_RING = 6; // cloud variables are limited to 10 per project: f0..f{K-1}
 export class LiveSession {
   /**
    * @param conn  a CloudConnection (server/src/cloud.js)
-   * @param opts  { startUrl, sessionOptions, makeSession, ackTimeoutMs, settleMs, log }
+   * @param opts  { startUrl, sessionOptions, makeSession, ackTimeoutMs, settleMs, log, sessionId, token, abuse }
+   *  sessionId      this connection's session id (index.js): used for egress marking and the abuse audit log
+   *  token          the claim token the connection was admitted with (or null); only its first 6 characters are logged
+   *  abuse          OPT-IN audit log writer (abuse.js createAbuseLog, env ABUSE_LOG): one line on session start/end;
+   *                 null (the default) = nothing is logged. The handshake `user` reaches it via conn.
    *   settleMs: once the page has been idle this long, redraw the pixels touched since the last settle once more
    *   (0 disables). One pen pass covers 99.2% of a pixel, so ~0.8% of the old colour would otherwise remain.
    *   maxWindow: most frames we leave unacked whatever ring the project announces (default: K-1; 1 = never pipeline)
@@ -47,6 +51,12 @@ export class LiveSession {
     // callback when the claim gate is on; without one a bare `c` is simply ignored. Called at once
     // (never queued behind a navigation): the ask is user-initiated and expects a prompt reply.
     this.onClaim = opts.onClaim ?? null;
+    // Abuse attribution (docs/hosting.md): this connection's session id, its claim token (first 6
+    // characters are logged, never the whole thing) and the opt-in ABUSE_LOG writer.
+    this.sessionId = opts.sessionId ?? null;
+    this.token = opts.token ?? null;
+    this.abuse = opts.abuse ?? null;
+    this.sessionLogged = false; // a session_end line is only written after a session_start was
 
     this.deduper = new EventDeduper();
     this.session = null;
@@ -103,7 +113,16 @@ export class LiveSession {
     this.resetSeq = false;
     this.stats = { frames: 0, digits: 0, captures: 0, maxInFlight: 0 };
 
-    conn.on('ready', () => conn.send([['☁ f0', '0'], ['☁ seq', '0'], ['☁ ev', ''], ['☁ evk', ''], ['☁ st', 'waiting for the project...']]));
+    conn.on('ready', () => {
+      // The handshake carried the visitor's SELF-REPORTED TurboWarp username (cloud.js keeps it on
+      // conn.user): the one identity the abuse log can name. Log the session start now, when the
+      // connection is admitted and the visitor is identified.
+      if (this.abuse) {
+        this.sessionLogged = true;
+        this.abuse.sessionStart({ sessionId: this.sessionId, user: conn.user, token: this.token });
+      }
+      conn.send([['☁ f0', '0'], ['☁ seq', '0'], ['☁ ev', ''], ['☁ evk', ''], ['☁ st', 'waiting for the project...']]);
+    });
     conn.on('set', (name, value) => (name === '☁ ev' || name === '☁ evk') && this.#onEvents(value, name === '☁ evk' ? 'evk' : 'ev'));
     conn.on('close', () => this.close());
   }
@@ -394,7 +413,14 @@ export class LiveSession {
     if (zoom !== undefined) this.zoom = zoom;
     if (!this.session) {
       this.base ??= { W, H };
-      this.session = this.makeSession(this.sessionOptions);
+      // The browser session carries this connection's identity for egress marking (Via +
+      // X-Scratch-Browser-Session, docs/hosting.md) and the opt-in per-request abuse audit.
+      this.session = this.makeSession({
+        ...this.sessionOptions,
+        sessionId: this.sessionId ?? '',
+        user: this.conn?.user ?? '',
+        audit: this.abuse,
+      });
       this.session.on('dirty', () => {
         this.needCapture = true;
         this.#pump();
@@ -729,6 +755,9 @@ export class LiveSession {
   close() {
     if (this.closed) return;
     this.closed = true;
+    // The abuse log's session_end only follows a session_start (a refused connection that never
+    // completed its handshake logged neither).
+    if (this.abuse && this.sessionLogged) this.abuse.sessionEnd({ sessionId: this.sessionId, user: this.conn?.user });
     clearTimeout(this.ackTimer);
     this.ackTimer = null;
     clearTimeout(this.settleTimer);

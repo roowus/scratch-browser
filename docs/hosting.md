@@ -383,6 +383,108 @@ If you ever host this publicly at scale, the changes to want (in order of value)
 
 ---
 
+## 6. Abuse attribution and response
+
+When a visitor misuses the browsing session (hammering one site, spamming forms, scraping),
+the operator needs to (1) show the *victim* that the traffic comes from this service, (2) tie
+the reported request back to the session **and** the visitor, and (3) terminate. Code:
+`server/src/abuse.js`, wired in `server/src/session.js` (marking + per-request hook),
+`server/src/live.js` (session id / user / token), `server/src/index.js` (env).
+
+### 6a. Egress marking (always on)
+
+Every outbound page request the session makes — top-level navigations, subresources, iframes,
+workers, XHR/fetch, plain http **and** https — carries two extra headers, added at the
+policy `route` handler (already intercepting every request, so ~no extra cost) and, for the
+plain-HTTP redirect hops a route handler is not re-run for, at the per-session
+`FilteringProxy` (session.js). Measured overhead on a local fixture: navigate+screenshot was
+unchanged within noise (see docs/hosting notes below; the interception itself was already
+being paid for by the SSRF check).
+
+```
+Via: ScratchBrowser/1.5 (claim-gated proxy; report abuse to <ABUSE_CONTACT>)
+X-Scratch-Browser-Session: <sessionId>
+```
+
+- `ABUSE_CONTACT` (a URL or `mailto:`) names where a victim reports abuse; the default is the
+  honest `"the operator of this service"`. Set it in `.env` / compose so a victim can reach you.
+- The user-agent is **not** touched — it stays the ordinary desktop-Chrome identity stealth.js
+  builds. The Via line is the tell, and that is the point: a victim site's operator can see the
+  traffic is a claim-gated browser service and which session id to quote back to you.
+
+Honest limits of the marking: HTTPS requests inside a CONNECT tunnel are encrypted, so the
+proxy cannot rewrite them — that is why marking happens in the Playwright route layer, which
+sees every request before it is encrypted. Redirect *hops* are not re-routed by Playwright
+(known, see session.js header comment), so a hop on an https host keeps the headers of its
+initial request only; plain-http hops are re-marked by the proxy.
+
+### 6b. The audit log (opt-in: `ABUSE_LOG=/path/abuse.jsonl`)
+
+One JSON object per line, written by `createAbuseLog` (abuse.js), rotated at 25 MB to
+`<path>.1` (one generation — delete old ones on a schedule):
+
+```json
+{"event":"session","sessionId":"k3x9f","user":"somevisitor","token":"AbCdEf","ts":1730000000000}
+{"event":"request","sessionId":"k3x9f","user":"somevisitor","host":"victim.example","method":"GET","url":"https://victim.example/spam","via":true,"ts":1730000000123}
+{"event":"session_end","sessionId":"k3x9f","user":"somevisitor","ts":1730000600000}
+```
+
+Nothing else is logged: no cookies, no bodies, no auth headers. What the fields mean:
+
+- `sessionId` — the connection id printed in the server console (`[k3x9f] connected`), and the
+  value of `X-Scratch-Browser-Session` on the victim's request.
+- `user` — the TurboWarp/Scratch username from the cloud handshake (`cloud.js` keeps it on
+  `conn.user`). **Self-reported**: any client can claim any name; treat it as a lead, not proof.
+- `token` — first 6 characters of the claim token the connection was admitted with (only when
+  `CLAIMS=1`; never the whole token, so the log cannot be replayed against `/play/`).
+- `host`/`method`/`url` — the request that actually went out (policy-passed; blocked requests
+  never reached a victim and are not logged; `data:`/`blob:` never touch the network).
+
+**Privacy trade-off — decide per deployment before enabling.** The log is a record of what
+visitors *did* with the browser, and every session's requests land in the same file: turning
+`ABUSE_LOG` on means recording where *all* of your visitors browsed, so you can later hand
+over exactly one abuser's lines. It is off by default; if you enable it, keep the file
+root/owner-readable only, hand over only the relevant `sessionId` excerpts on a report, and
+delete rotated generations. Without it you can still correlate via the `Via` header (the
+session id is on every request) plus the console log — the log adds the *user* and the *full
+URL* forensics.
+
+### 6c. Runbook: an abuse report arrives (timestamp + URL)
+
+1. **Correlate.** `grep '"url":"<reported url prefix>"' abuse.jsonl` (or filter by host +
+   timestamp window). Note the `sessionId` and `user`. Cross-check the console log around that
+   timestamp (`[<sessionId>] connected`). Without `ABUSE_LOG`: the `Via`/`X-Scratch-Browser-
+   Session` headers in the victim's raw access log carry the session id directly; the console
+   log ties the id to a time window.
+2. **Confirm** what that session did: `grep '"sessionId":"k3x9f"' abuse.jsonl` shows every
+   request of that session (and only that session — do not hand over other visitors' lines).
+3. **Terminate now.** The connection ends the moment its WebSocket closes, and closing it
+   kills the browser session and its context (cookies, cache, history all go with it):
+   - quickest: restart or `docker compose restart app` (kills all sessions), or
+   - surgical: kill the WebSocket — the claim token dies with it; a visitor can mint a new
+     one, so also (i) drop their IP at Caddy (`abort @abusiveip`), or (ii) `docker compose
+     stop app` for a hard stop, or (iii) tighten `CLAIM_GRACE_SECONDS`/`CLAIM_TTL_HOURS` and
+     restart so outstanding links die.
+   Sessions also self-terminate: 10 min idle, 1 h max lifetime, heap watchdog.
+4. **Document.** Keep: the victim's report (URL + timestamp), the `session` line (`user`,
+   `token` prefix, `ts`), the matching request lines, and what you did. The Oracle-account
+   caveat below is why this matters.
+
+### 6d. What this cannot fix
+
+- **The account that pays for the VPS is ultimately responsible.** Oracle/Hetzner forwards
+  complaints to you regardless of which visitor caused them; respond to the abuse report
+  yourself, promptly, with the documentation above.
+- **The VCN/IP cannot be hidden.** Every victim site saw the same VPS IP for everyone; one
+  bad session can get the IP rate-limited/captcha'd for all (the VPN/gluetun sidecar in
+  docker-compose.yml gives you a disposable exit to burn instead).
+- **TurboWarp usernames are self-reported.** `user` in the log is a lead for correlation
+  (they tend to reuse names), never an identity. The claim token (even at 6 characters) plus
+  the session id is the stronger tie, and Caddy's access log adds the source IP of the
+  player page visit if you need one more link in the chain.
+
+---
+
 ## The recommended minimal setup
 
 VPS (b), `deploy/`, MAX_SESSIONS=3, Caddy basic-auth, nftables egress rule, no VPN unless

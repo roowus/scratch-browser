@@ -11,6 +11,11 @@
 //        VIDEO_AUTO (REMOVED: quality is the user's choice only -- the Video button and the settings menu; see docs/video-mode.md),
 //        CLAIMS=1 (host it for strangers: a /claim page hands out personal /play/<token> links and only tokened
 //        connections get a session; CLAIM_TTL_HOURS 2, CLAIM_GRACE_SECONDS 60, CLAIM_RESERVE 0 -- docs/claiming.md),
+//        ABUSE_CONTACT (a URL or mailto: named in the Via header every outbound page request carries; default
+//        "the operator of this service" -- docs/hosting.md "Abuse attribution and response"),
+//        ABUSE_LOG (OPT-IN path of a JSONL abuse-forensics log: one line per page request {sessionId, user,
+//        host, method, url} plus session start/end. OFF by default: it records where EVERY visitor browsed, one
+//        shared file -- read the privacy trade-off in server/src/abuse.js and docs/hosting.md before enabling),
 //        PUBLIC_URL (optional; with CLAIMS=1 the scheme+host for the personal links the `c` event mints from inside
 //        a connected project, e.g. https://browser.example.com -- default: the connection's Host header),
 //        HEAP_MB (default 1536, 0 = off): the per-page JS heap budget in MB. The page's V8 cap is 1.25x this; the watchdog
@@ -25,6 +30,7 @@
 // tools/package/package.mjs. For a hosted deployment put this behind a TLS proxy (wss://) and add an egress firewall.
 
 import { fileURLToPath } from 'node:url';
+import { abuseContact, createAbuseLog, viaValue } from './abuse.js';
 import { startCloudServer } from './cloud.js';
 import { admitConnection, claimFromProject, createClaimHandler, createClaimStore } from './claim.js';
 import { LiveSession } from './live.js';
@@ -49,6 +55,11 @@ const playerFile = process.env.PLAYER_FILE ?? fileURLToPath(new URL('../../playe
 const benchFile = process.env.BENCH_FILE ?? fileURLToPath(new URL('../../player/bench.html', import.meta.url));
 // Optional browser-audio side channel (docs/audio-impl.md): OFF by default, AUDIO=1 to enable.
 const audioEnabled = process.env.AUDIO === '1';
+
+// Abuse attribution (docs/hosting.md "Abuse attribution and response"). Egress marking (Via +
+// X-Scratch-Browser-Session) is always on; the JSONL forensics log only when ABUSE_LOG names a path.
+const abuseLogPath = process.env.ABUSE_LOG || null;
+const abuse = abuseLogPath ? createAbuseLog(abuseLogPath) : null;
 
 // The claim-a-slot gate (docs/claiming.md): OFF by default (local/SSH use, no tokens needed).
 // CLAIMS=1 turns the server into the public website: /claim hands out personal /play/<token>
@@ -89,6 +100,16 @@ const server = await startCloudServer({
     const id = Math.random().toString(36).slice(2, 7);
     console.log(`[${id}] connected (${active}/${maxSessions})`);
     const log = verbose ? (...a) => console.log(`[${id}]`, ...a) : undefined;
+    // The claim token this connection was ADMITTED with (admitConnection already validated it); only
+    // its first 6 characters ever reach the abuse log, so the file cannot be replayed against /play/.
+    let token = null;
+    if (claimStore) {
+      try {
+        token = new URL(conn.request?.url ?? '/', 'http://localhost').searchParams.get('t');
+      } catch {
+        token = null;
+      }
+    }
     // The `c` claim event (docs/claiming.md "Claim from within the project"): a connected project asks
     // for a fresh personal link to share. Only with the claim gate on; without it a bare `c` is ignored.
     const onClaim = claimStore
@@ -98,6 +119,9 @@ const server = await startCloudServer({
       startUrl,
       settleMs,
       onClaim,
+      sessionId: id,
+      token,
+      abuse,
       ...(audio ? { makeSession: audioCaptureMakeSession(BrowserSession, audio.hub, id, log) } : {}),
       sessionOptions: { allowPrivateNetworks, screencast, screencastMinFrameMs },
       log,
@@ -114,6 +138,11 @@ const audio = audioEnabled ? attachAudioHub(server.httpServer) : null;
 if (audio) console.log(`  audio side channel: ws(s)://<host>:${server.port}/audio`);
 console.log(`scratch-browser server listening on ${host}:${server.port}  (max ${maxSessions} sessions, start page ${startUrl})`);
 console.log(`  capture: ${screencast ? 'screencast (pushed frames)' : 'polling + screenshots'}, websocket compression: ${perMessageDeflate ? 'on' : 'off'}`);
+console.log(`  egress marking: Via: ${viaValue(abuseContact())} + X-Scratch-Browser-Session on every page request (docs/hosting.md)`);
+if (abuse) {
+  console.log(`  abuse audit log: ${abuseLogPath} (ABUSE_LOG, one JSON line per page request; privacy trade-off in server/src/abuse.js)`);
+  if (!claimsEnabled) console.log('    note: the claim gate is OFF, so session lines carry no token and users are self-reported names only');
+}
 if (claimStore) {
   console.log(`  claim gate: ON - visitors claim a session at http://${host === '0.0.0.0' ? '<this-machine>' : host}:${server.port}/claim`);
   console.log(`    slots for claiming: ${claimStore.capacity} of ${maxSessions} (CLAIM_RESERVE), token TTL ${Math.round(Number(process.env.CLAIM_TTL_HOURS ?? 2))} h, reload grace ${Number(process.env.CLAIM_GRACE_SECONDS ?? 60)} s`);
@@ -130,11 +159,13 @@ if (host === '127.0.0.1' || host === 'localhost') {
 }
 if (allowPrivateNetworks) console.log('WARNING: ALLOW_PRIVATE=1, the browser can reach private networks. Dev only.');
 
+if (abuseContact() !== 'the operator of this service') console.log(`  abuse contact (Via header): ${abuseContact()}`);
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, async () => {
     await server.close();
     if (audio) await audio.close();
     await closeBrowser();
+    abuse?.close();
     process.exit(0);
   });
 }

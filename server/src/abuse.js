@@ -17,6 +17,8 @@
 //    request plus one line per session start/end. See the long header comment on createAbuseLog
 //    for what it stores and what it deliberately does not.
 
+import fs from 'node:fs';
+
 /** Where abuse reports should go: env ABUSE_CONTACT, or the honest default. */
 export function abuseContact() {
   const v = String(process.env.ABUSE_CONTACT ?? '').trim();
@@ -26,4 +28,106 @@ export function abuseContact() {
 /** The Via header value every outbound page request carries (see the file comment). */
 export function viaValue(contact = abuseContact()) {
   return `ScratchBrowser/1.5 (claim-gated proxy; report abuse to ${contact})`;
+}
+
+/**
+ * The opt-in abuse audit log (env ABUSE_LOG=<path>; index.js creates it). ONE JSON object per line:
+ *
+ *   {"event":"session","sessionId":"k3x9f","user":"somevisitor","token":"AbC12x","ts":1730000000000}
+ *   {"event":"request","sessionId":"k3x9f","user":"somevisitor","host":"victim.example","method":"GET","url":"https://victim.example/spam","via":true,"ts":1730000000123}
+ *   {"event":"session_end","sessionId":"k3x9f","user":"somevisitor","ts":1730000600000}
+ *
+ * It exists for ONE purpose: after an abuse report (the victim's timestamp + URL), correlate the
+ * request to the session and the session to the visitor (the self-reported TurboWarp username from
+ * the cloud handshake + the first 6 characters of the claim token), then terminate (docs/hosting.md).
+ *
+ * PRIVACY — read before enabling. The log is a record of what visitors DID with the browser, and it
+ * is deliberately minimal: no cookies, no request/response bodies, no auth headers. But a full URL
+ * is still browsing history: every session's requests land in the SAME file, so a deployment that
+ * turns ABUSE_LOG on records where ALL of its visitors browsed, not just the eventual abuser. That
+ * is the accepted trade-off — the log is OFF by default, opt-in per deployment, the operator is the
+ * only reader, and on an abuse report only the relevant excerpts (one sessionId) should be handed
+ * over, never the whole file. Rotate by size (maxBytes -> path.1, one generation) and delete old
+ * generations on a schedule you can defend. If your jurisdiction or your users expect browsing
+ * privacy, leave it off and correlate through the Via header + the connection console log instead.
+ *
+ * Never lets a logging failure take the server down: every write is best-effort.
+ *
+ * @param filePath where the JSONL is appended
+ * @param maxBytes rotate to filePath.1 when the file would exceed this (default 25 MB)
+ */
+export const ABUSE_LOG_MAX_BYTES = 25 * 1024 * 1024;
+
+/** Handshake usernames are attacker-chosen strings; keep them short in the log. */
+const capUser = (u) => (typeof u === 'string' ? u.slice(0, 100) : u);
+
+export function createAbuseLog(filePath, { maxBytes = ABUSE_LOG_MAX_BYTES, now = Date.now } = {}) {
+  let fd = null;
+  const open = () => {
+    if (fd === null) fd = fs.openSync(filePath, 'a');
+  };
+  const rotate = () => {
+    if (fs.fstatSync(fd).size < maxBytes) return;
+    fs.closeSync(fd);
+    fd = null;
+    try {
+      fs.renameSync(filePath, `${filePath}.1`); // one generation: the previous one is overwritten
+    } catch {
+      /* a failed rotation must not stop the logging */
+    }
+    open();
+  };
+  const write = (line) => {
+    try {
+      open();
+      rotate();
+      fs.writeSync(fd, line + '\n');
+    } catch {
+      try {
+        if (fd !== null) fs.closeSync(fd);
+      } catch {}
+      fd = null; // reopen (or re-rotate) on the next line
+    }
+  };
+  return {
+    /** One line when a connection is admitted (the handshake `user` is known then). */
+    sessionStart({ sessionId, user, token }) {
+      write(
+        JSON.stringify({
+          event: 'session',
+          sessionId,
+          user: capUser(user),
+          token: typeof token === 'string' && token ? token.slice(0, 6) : null,
+          ts: now(),
+        }),
+      );
+    },
+    /** One line per page request that was actually sent out (policy-passed; data:/blob: never logged). */
+    request({ sessionId, user, host, method, url, via }) {
+      write(
+        JSON.stringify({
+          event: 'request',
+          sessionId,
+          user: capUser(user),
+          host,
+          method,
+          url,
+          via: via === true,
+          ts: now(),
+        }),
+      );
+    },
+    /** One line when the connection (and with it the browser session) ends. */
+    sessionEnd({ sessionId, user }) {
+      write(JSON.stringify({ event: 'session_end', sessionId, user: capUser(user), ts: now() }));
+    },
+    close() {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {}
+        fd = null;
+      }
+    },
+  };
 }
