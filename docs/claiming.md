@@ -15,7 +15,8 @@ the WebSocket server admits only connections that carry one.
    busy, try again in ~N s") with a matching `Retry-After` header.
 3. `/play/<token>` serves the usual packaged player page, but its cloud connection now reads
    `wss://<host>/?t=<token>` (`renderPlayer(html, token)` in `server/src/player.js`).
-4. The TurboWarp page connects to the cloud server with the token in the query string.
+4. The TurboWarp page connects to the cloud server with the token in the query string (or in the
+   hostname, or not at all -- see "The key in the hostname and auto-claim" below).
    `admitConnection` (`server/src/claim.js`, called from `index.js`'s `onConnection`) validates it:
    - no / unknown token → `☁ st` "this link needs a fresh session from the website", close 4003;
    - TTL expired, or the reload grace ran out → the same refusal;
@@ -30,6 +31,96 @@ the WebSocket server admits only connections that carry one.
 Capacity for claiming is `MAX_SESSIONS` minus `CLAIM_RESERVE`; the tokens actually *holding* slots
 (live connections plus tokens in grace) never exceed that number. Unspent tokens block nobody: an
 allocation that is never used expires quietly.
+
+## The key in the hostname (`<token>.<WILDCARD_BASE>`) and auto-claim
+
+A claim token can travel in the HOSTNAME instead of the query string. With `WILDCARD_BASE`
+(default `scratch-browser.roow.us`) published with a wildcard DNS record + wildcard TLS cert
+(`*.scratch-browser.roow.us` -> the app), a WebSocket connection whose `Host` header is
+`<key>.scratch-browser.roow.us` presents `key` as its claim token. `admitConnection`
+(`server/src/claim.js`) extracts the first label (`wildcardKey`) and judges it by EXACTLY the same
+store rules as a `?t=` token:
+
+- a live claim (including one in its reload grace) is admitted and bound to the connection;
+- an unknown, expired or spent label is refused exactly like a bad token (`☁ st` "this link needs
+  a fresh session from the website", close 4003) -- even when slots are free, so a dead link never
+  silently becomes a fresh session;
+- valid-but-busy (the race of unspent tokens) gets the busy status.
+
+The key is case-SENSITIVE (base64url tokens keep their case; only the base suffix is matched
+case-insensitively, and a port or trailing dot is stripped). `?t=` and the hostname both work on
+the same connection; when both are present the explicit query token wins. Two hostnames are NEVER
+treated as claim keys:
+
+- **the apex** (`scratch-browser.roow.us` with no label), and
+- **the reserved label `cloud`** (`cloud.scratch-browser.roow.us`), which is refused like a bad
+  token even when slots are free.
+
+Deeper subdomains (`a.b.<base>`) are not first-label keys either (the DNS wildcard only covers
+one level).
+
+**Auto-claim: zero clicks.** A connection that presents NO claim at all -- the apex, a plain host,
+no `?t=` -- is not turned away when the server has a free slot: the server AUTO-MINTS a claim for
+it, binds it, and sends the two links (below) in the same frame the visitor's session starts. The
+visitor gets browsing with zero clicks; the minted token is what goes into the link hostnames. An
+auto-minted token's TTL is `AUTO_CLAIM_TTL_MIN` minutes (default 30) instead of the hand-claimed
+`CLAIM_TTL_HOURS` -- the anti-hogging window: the short-lived link dies on its own and frees the
+slot, while a deliberately claimed link keeps the full TTL. When every slot is taken the
+tokenless visitor gets exactly today's refusal (the polite busy `☁ st`, close 4003) and NOTHING
+is minted; the `POST /claim` 503 flow is unchanged. `AUTO_CLAIM_TTL_MIN=0` turns auto-claim off
+(tokenless connections are refused as before). Capacity is respected exactly like any other mint:
+the store's `allocate({ ttlMs })` override gives only the auto-minted token the short lifetime.
+
+## The two links and the TurboWarp link (`☁ link` + `☁ l2`)
+
+Every freshly minted claim -- an auto-claim for a tokenless visitor, or the `c` event from inside
+a connected project (`claimLinks` in `server/src/claim.js`) -- is answered in ONE frame:
+
+- `☁ link` = `https://<host>/play/<token>` -- the hosted mirror link (scheme + host from
+  `PUBLIC_URL`, else the connection's Host header honouring `x-forwarded-proto`);
+- `☁ l2` = the **TurboWarp link**:
+  `https://turbowarp.org/<TURBOWARP_PROJECT_ID>?cloud_host=wss://<token>.<WILDCARD_BASE>&extension=<origin>/ext/<ext>.js...`
+  -- it carries the token IN THE HOSTNAME, so the project can connect with no query string at all,
+  and (server/src/ext.js) one `extension=` parameter per custom extension, so a project opened on
+  turbowarp.org BY ID still gets its extensions. The `origin` serving `/ext/*` is the linkBase
+  (PUBLIC_URL / request Host), falling back to `https://<WILDCARD_BASE>`. Only sent when
+  `WILDCARD_BASE` is configured. The minted token must be a valid host label -- it is: tokens are
+  base64url (`[A-Za-z0-9_-]`, 22 chars).
+
+### TurboWarp link syntax, and the sandbox caveat (measured)
+
+The server serves the repo's extension files at `/ext/audio-extension.js` and
+`/ext/clipboard-extension.js` (GET + HEAD, `Content-Type: text/javascript`,
+`Access-Control-Allow-Origin: *`, so turbowarp.org can load them cross-origin; `server/src/ext.js`
+composes the links, `server/test/ext.test.js` pins them). TurboWarp's parameter for custom
+extensions is **`extension`, repeated once per URL** — it reads every occurrence with
+`URLSearchParams.getAll('extension')`, so the two extensions are TWO parameters; a comma-joined
+value would arrive as ONE invalid URL:
+
+```
+https://turbowarp.org/1452639247
+  ?cloud_host=wss://scratch-browser.roow.us
+  &extension=https://scratch-browser.roow.us/ext/audio-extension.js
+  &extension=https://scratch-browser.roow.us/ext/clipboard-extension.js
+```
+
+**Caveat, verified against TurboWarp's source and live (2026-12):** TurboWarp runs a URL-loaded
+extension UNSANDBOXED only when its URL starts with exactly `https://extensions.turbowarp.org/` or
+`http://localhost:8000/` (docs.turbowarp.org → Development → Extensions → "Unsandboxed
+extensions": the option to force unsandboxed "does not exist when using URLs due to security
+concerns"). Every other URL — including ours — is loaded **in the sandbox, silently, with no
+prompt** (`getSandboxMode` returns `iframe` for untrusted URLs; the one-time "Run without sandbox"
+modal exists only for `data:` extensions referenced by project.json). Both scratch-browser
+extensions REFUSE the sandbox (`Scratch.extensions.unsandboxed` is false there; no VM access, so
+the self-trigger cannot work) and throw `... must run unsandboxed` — which TurboWarp logs to the
+console while the project runs on without them. So today the `extension=` parameters on
+turbowarp.org are future-proofing, not a working by-id audio path; the unsandboxed paths remain the
+packaged player (the sb3's extensionURLs run unsandboxed there) and TurboWarp Desktop. If TurboWarp
+ever widens the trusted-URL rule, or you build TurboWarp from source with `scratch-browser.roow.us`
+added to `isTrustedExtension` (scratch-gui `src/containers/tw-security-manager.jsx`), the same
+links start working with no change on our side.
+- `☁ st` = `your link: <mirror link>` -- the status channel, shown in the project's URL field as
+  before. The project lists both links from the two variables (the `main.gs` display).
 
 ## Claim from within the project (`c` event, `☁ link`)
 
@@ -65,10 +156,13 @@ finally gets admitted answers it and the user sees the link appear.
 | Env                  | Default | Meaning                                                        |
 |----------------------|---------|----------------------------------------------------------------|
 | `CLAIMS`             | off     | `1` turns the gate on (the `/claim` pages + token enforcement). |
-| `CLAIM_TTL_HOURS`    | `2`     | How long a token stays valid, used or not.                     |
+| `CLAIM_TTL_HOURS`    | `2`     | How long a hand-claimed token stays valid, used or not.        |
 | `CLAIM_GRACE_SECONDS`| `60`    | Reload grace after a connection closes.                        |
 | `CLAIM_RESERVE`      | `0`     | Slots kept back from claiming (see the private posture below). |
-| `PUBLIC_URL`         | unset   | With `CLAIMS=1`: scheme + host for the links the `c` event mints from inside a connected project (e.g. `https://browser.example.com`). Default: the connection's Host header (`http://`, or `https://` behind a proxy that sends `x-forwarded-proto`). |
+| `WILDCARD_BASE`      | `scratch-browser.roow.us` | With `CLAIMS=1`: the domain whose wildcard host carries the claim key (`<token>.<WILDCARD_BASE>`); the apex and the reserved `cloud` label are never keys. |
+| `AUTO_CLAIM_TTL_MIN` | `30`    | With `CLAIMS=1`: minutes an AUTO-MINTED token lives (the anti-hogging window). `0` = auto-claim off (tokenless connections are refused as before). |
+| `TURBOWARP_PROJECT_ID` | `1452639247` | The project in the TurboWarp share links (`turbowarp.org/<id>?cloud_host=wss://<token>.<WILDCARD_BASE>`) sent with every minted claim. |
+| `PUBLIC_URL`         | unset   | With `CLAIMS=1`: scheme + host for the mirror links minted by the auto-claim and the `c` event (e.g. `https://browser.example.com`). Default: the connection's Host header (`http://`, or `https://` behind a proxy that sends `x-forwarded-proto`). |
 | `MAX_SESSIONS`       | `4`     | Total sessions; size the container for it (docs/hosting.md).   |
 
 State is in memory only — a restart forgets every token, which is fine: links are ephemeral by
@@ -109,4 +203,11 @@ Notes for the public posture:
 race of unspent tokens; a valid token getting a real session (fake-session pattern, like the live
 tests); the reload grace keeping the slot; token entropy (128 bits, no collisions); and claiming
 from within the project — the bare `c` event minting a fresh full link on `☁ link` + `☁ st`, and
-the honest busy status (nothing minted) when every slot is taken.
+the honest busy status (nothing minted) when every slot is taken. The key-in-the-hostname and
+auto-claim behaviour is covered too: `wildcardKey` (apex / plain host / `cloud` / deeper
+subdomains are not keys, the label keeps its case); admission via a LIVE claim in the Host header;
+unknown labels and the reserved `cloud` label refused exactly like a bad token; `?t=` winning over
+the hostname; the auto-claim minting for a tokenless apex visitor (both links in the reply, the
+session starting with zero clicks); its short per-token TTL (while hand-claimed links keep the
+full one); auto-claim skipped when full (busy status, nothing minted); and auto-claim off
+(`AUTO_CLAIM_TTL_MIN=0`) refusing as before.

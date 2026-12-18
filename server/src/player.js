@@ -6,6 +6,7 @@
 // That page never opens a WebSocket, so it works when the cloud connection does not; we only add a small script that shows
 // progress and a "copy results" button (docs/bench.md).
 import fs from 'node:fs';
+import { EXT_PATHS } from './ext.js';
 
 export const CLOUD_PLACEHOLDER = '"ws://__CLOUD_HOST__"';
 export const CLOUD_EXPRESSION = '((location.protocol === "https:" ? "wss://" : "ws://") + location.host)';
@@ -139,7 +140,8 @@ export function renderBench(html) {
 }
 
 /**
- * http handler: GET / (or /index.html) -> the player; GET /bench -> the pen speed benchmark (benchFile, optional).
+ * http handler: GET / (or /index.html) -> the player; GET /bench -> the pen speed benchmark (benchFile, optional);
+ * GET /ext/<name> -> the TurboWarp custom-extension files (EXT_PATHS, docs/claiming.md "TurboWarp link").
  * Files are re-read on every request so a rebuild is picked up.
  */
 export function createPlayerHandler(file, benchFile) {
@@ -151,6 +153,32 @@ export function createPlayerHandler(file, benchFile) {
       // A malformed request target (bots do send these) must be a 400, not an uncaught exception that kills the server.
       res.writeHead(400, { 'content-type': 'text/plain' });
       res.end('bad request\n');
+      return;
+    }
+    // The TurboWarp custom extensions (server/src/ext.js): plain static files with CORS, so
+    // turbowarp.org can load them from the `?extension=` link parameter cross-origin.
+    const extFile = EXT_PATHS.get(pathname);
+    if (extFile) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.writeHead(404, { 'content-type': 'text/plain' });
+        res.end('not found\n');
+        return;
+      }
+      let body;
+      try {
+        body = fs.readFileSync(extFile);
+      } catch {
+        res.writeHead(503, { 'content-type': 'text/plain' });
+        res.end('extension file not available: the checkout is missing its scratch/ extension sources\n');
+        return;
+      }
+      res.writeHead(200, {
+        'content-type': 'text/javascript; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'access-control-allow-origin': '*',
+      });
+      res.end(req.method === 'HEAD' ? undefined : body);
       return;
     }
     let render;

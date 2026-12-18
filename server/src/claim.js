@@ -17,6 +17,7 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { turboWarpLink } from './ext.js';
 import { renderPlayer } from './player.js';
 
 /** Tokens are 16 random bytes -> 22 base64url characters. 128 bits: not guessable, not enumerable. */
@@ -24,6 +25,35 @@ export const TOKEN_BYTES = 16;
 
 export function mintToken() {
   return crypto.randomBytes(TOKEN_BYTES).toString('base64url');
+}
+
+/**
+ * The one label under the wildcard host that is NEVER a claim key: `cloud.<WILDCARD_BASE>` is
+ * reserved for the service itself. The apex (`<WILDCARD_BASE>` with no label) is not a key either
+ * -- `wildcardKey` simply returns null for it, which routes the connection to the tokenless path.
+ */
+export const RESERVED_HOST_LABEL = 'cloud';
+
+/**
+ * The claim key carried IN THE HOSTNAME (docs/claiming.md "The key in the hostname"): a connection
+ * to `<key>.<WILDCARD_BASE>` presents `key` as its claim token, so the link a project receives can
+ * be a plain cloud_host with no query string. Returns the first label, or null when the host is not
+ * a key-bearing wildcard host at all: a plain host (localhost, an IP), the apex itself, or a deeper
+ * subdomain (`a.b.<base>` -- the DNS wildcard only covers one label). Case-insensitive; a port and
+ * a trailing dot are stripped. The returned label is only a CANDIDATE: the claim store decides
+ * whether it is a live claim, exactly as it would for a `?t=` token.
+ */
+export function wildcardKey(hostHeader, wildcardBase) {
+  if (!hostHeader || !wildcardBase) return null;
+  const base = String(wildcardBase).trim().toLowerCase().replace(/\.$/, '');
+  if (!base) return null;
+  let h = String(hostHeader).trim();
+  h = h.replace(/:\d+$/, ''); // "key.base:8443" behind a non-standard port
+  h = h.replace(/\.$/, ''); // a fully-qualified name may end in a dot
+  if (!h.toLowerCase().endsWith(`.${base}`)) return null; // plain host, or the apex (no label)
+  const key = h.slice(0, h.length - base.length - 1);
+  if (key === '' || key.includes('.')) return null;
+  return key; // the key keeps its ORIGINAL case: tokens are case-sensitive base64url
 }
 
 /**
@@ -58,14 +88,19 @@ export function createClaimStore({ capacity = 1, ttlMs = 2 * 3_600_000, graceMs 
   return {
     capacity,
     retryHintMs,
-    /** Try to mint a token. Full -> { ok:false, retryMs } with the friendly-retry hint. */
-    allocate() {
+    /**
+     * Try to mint a token. Full -> { ok:false, retryMs } with the friendly-retry hint.
+     * `ttlMs` (optional) overrides the store-wide TTL for THIS token: the auto-claim mints
+     * short-lived tokens (AUTO_CLAIM_TTL_MIN) while hand-claimed links keep the full TTL.
+     */
+    allocate({ ttlMs: ttlOverride } = {}) {
       const t = now();
       prune(t);
       if (activeCount() >= capacity) return { ok: false, retryMs: retryHintMs };
+      const ttl = Number.isFinite(ttlOverride) && ttlOverride > 0 ? ttlOverride : ttlMs;
       const token = mintToken();
-      tokens.set(token, { conn: null, closedAt: null, expiresAt: t + ttlMs });
-      return { ok: true, token, expiresAt: t + ttlMs };
+      tokens.set(token, { conn: null, closedAt: null, expiresAt: t + ttl });
+      return { ok: true, token, expiresAt: t + ttl };
     },
     /**
      * Bind a token to a WebSocket connection (`conn` is only compared by identity). Returns
@@ -122,40 +157,121 @@ export function createClaimStore({ capacity = 1, ttlMs = 2 * 3_600_000, graceMs 
   };
 }
 
+/** The "every slot is taken" status, shared by the gate's busy paths (the polite retry hint). */
+const BUSY_STATUS = 'all sessions are busy right now - grab a fresh link from the website in a moment';
+const FRESH_STATUS = 'this link needs a fresh session from the website';
+
 /**
- * WebSocket admission control, used by index.js's onConnection. Returns true when the connection may
- * proceed (and the token is now bound to it: its close starts the grace). Otherwise it tells the
- * project WHY (the client shows `☁ st` in its URL field, same as the "server full" refusal) and
- * closes 4003 after a moment, so the human can read the reason instead of "waiting for the browser
- * server" forever.
+ * The reply frame for a freshly minted claim, sent over the connection that triggered it (docs/
+ * claiming.md "The two links"): `☁ link` = the hosted mirror link (`<base>/play/<token>`), `☁ l2` =
+ * the TurboWarp link (`turbowarp.org/<project>?cloud_host=wss://<token>.<WILDCARD_BASE>` plus the
+ * custom-extension URLs -- server/src/ext.js, docs/claiming.md "TurboWarp link" -- the
+ * token travels in the HOSTNAME, so this link works with no query string), and `☁ st` = the same
+ * "your link: ..." the URL field has always shown. One frame, link variable first, status last.
+ * `☁ l2` is only sent when the wildcard base is configured; without it there is no tokened hostname
+ * to point TurboWarp at.
  */
-export function admitConnection(store, conn, { closeDelayMs = 2000, log = undefined } = {}) {
+export function claimLinks(token, { linkBase, wildcardBase, turboProjectId } = {}) {
+  const mirror = `${linkBase ?? ''}/play/${token}`;
+  const updates = [['☁ link', mirror]];
+  if (wildcardBase && turboProjectId != null && turboProjectId !== '') {
+    // The TurboWarp link carries the custom-extension URLs too (server/src/ext.js): a project saved
+    // on scratch.mit.edu cannot carry extensions, so the LINK must hand them to TurboWarp. The
+    // extension files are served by the same deployment as the /play/ links (linkBase), falling back
+    // to the https wildcard base when no scheme+host is known.
+    updates.push([
+      '☁ l2',
+      turboWarpLink({
+        projectId: turboProjectId,
+        cloudHost: `wss://${token}.${wildcardBase}`,
+        origin: linkBase || `https://${wildcardBase}`,
+      }),
+    ]);
+  }
+  updates.push(['☁ st', `your link: ${mirror}`]);
+  return updates;
+}
+
+/**
+ * WebSocket admission control, used by index.js's onConnection. Returns the claim token the
+ * connection was admitted with (a truthy string, bound to it: its close starts the grace) when the
+ * connection may proceed -- this is also the token the abuse log should name -- or false when it was
+ * refused. A refusal tells the project WHY first (the client shows `☁ st` in its URL field, same as
+ * the "server full" refusal) and closes 4003 after a moment, so the human can read the reason
+ * instead of "waiting for the browser server" forever.
+ *
+ * The token can arrive three ways (docs/claiming.md):
+ *   1. `?t=<token>` -- the original query-string form (the hosted player page uses it).
+ *   2. THE HOSTNAME: a Host header of `<key>.<WILDCARD_BASE>` presents `key` as the claim token,
+ *      judged by exactly the same store rules as a `?t=` token (live claim admitted; unknown,
+ *      expired, spent or busy refused exactly like a bad token). Works alongside `?t=`; an explicit
+ *      query token wins when both are present.
+ *   3. NOTHING (the apex, a plain host, no query param) -- the connection is tokenless, and when
+ *      `autoTtlMs` > 0 the server AUTO-MINTS a short-lived claim for it (zero clicks) and sends the
+ *      two links. When every slot is taken (or auto-claim is disabled) it is refused as today.
+ * The reserved `cloud` label is never a key: a connection to `cloud.<WILDCARD_BASE>` is refused
+ * exactly like a bad token, even when slots are free.
+ */
+export function admitConnection(store, conn, { closeDelayMs = 2000, log = undefined, wildcardBase = null, autoTtlMs = 0, publicUrl = undefined, turboProjectId = null } = {}) {
+  const refuse = (message) => {
+    conn.send([['☁ st', message]]);
+    const timer = setTimeout(() => {
+      try {
+        conn.close(4003, 'no session');
+      } catch {
+        /* already closing */
+      }
+    }, closeDelayMs);
+    timer.unref?.();
+    return false;
+  };
+
   let token = null;
   try {
     token = new URL(conn.request?.url ?? '/', 'http://localhost').searchParams.get('t');
   } catch {
     token = null; // a malformed request target is an invalid token, not a crash
   }
+
+  if (!token && wildcardBase) {
+    const key = wildcardKey(conn.request?.headers?.host, wildcardBase);
+    if (key === RESERVED_HOST_LABEL) {
+      log?.('refused a connection (the reserved "cloud" hostname is not a claim key)');
+      return refuse(FRESH_STATUS);
+    }
+    if (key) token = key; // a candidate claim token in the hostname; the store judges it below
+  }
+
+  if (!token && autoTtlMs > 0) {
+    // AUTO-CLAIM (docs/claiming.md "Auto-claim: zero clicks"): a tokenless visitor is minted a
+    // SHORT-lived claim and admitted at once, as long as a slot is genuinely free. Capacity is
+    // respected exactly like any other mint; when the store is full the answer is today's busy
+    // status and NOTHING is minted.
+    const mint = store.allocate({ ttlMs: autoTtlMs });
+    if (!mint.ok) {
+      log?.(`auto-claim skipped: all ${store.stats().capacity} slots busy`);
+      return refuse(BUSY_STATUS);
+    }
+    const verdict = store.use(mint.token, conn);
+    if (!verdict.ok) {
+      // Raced away between allocating and binding (another connection grabbed the last slot).
+      log?.(`auto-claim lost the race (${verdict.reason})`);
+      return refuse(BUSY_STATUS);
+    }
+    conn.on('close', () => store.release(mint.token, conn));
+    conn.send(claimLinks(mint.token, { linkBase: linkBaseUrl(conn.request, publicUrl), wildcardBase, turboProjectId }));
+    log?.(`auto-claimed a session for a tokenless visitor (${store.stats().active}/${store.stats().capacity} slots busy, TTL ${Math.round(autoTtlMs / 60_000)} min)`);
+    return mint.token;
+  }
+
   const verdict = store.use(token, conn);
   if (verdict.ok) {
     conn.on('close', () => store.release(token, conn));
-    return true;
+    return token;
   }
-  const reason =
-    verdict.reason === 'busy'
-      ? 'all sessions are busy right now - grab a fresh link from the website in a moment'
-      : 'this link needs a fresh session from the website';
+  const reason = verdict.reason === 'busy' ? BUSY_STATUS : FRESH_STATUS;
   log?.(`refused a connection (${verdict.reason} token)`);
-  conn.send([['☁ st', reason]]);
-  const timer = setTimeout(() => {
-    try {
-      conn.close(4003, 'no session');
-    } catch {
-      /* already closing */
-    }
-  }, closeDelayMs);
-  timer.unref?.();
-  return false;
+  return refuse(reason);
 }
 
 /**
@@ -184,20 +300,23 @@ export function linkBaseUrl(request, publicUrl) {
  * for a FRESH personal link it can share with another device or person (a connected project always
  * holds a slot; a refused one is answered the moment a later reconnect is admitted -- the project's
  * rolling event list keeps the ask alive across TurboWarp's reconnects). Capacity is respected: when
- * no slot is free the reply is an honest status instead, and no token is minted. The link travels on
- * the new `☁ link` cloud variable AND on the existing status channel (`☁ st`, so it shows in the
- * project's URL field without any new UI); returns the link, or null when it was refused.
+ * no slot is free the reply is an honest status instead, and no token is minted. The reply travels in
+ * ONE frame via `claimLinks`: `☁ link` = the full personal URL (scheme + host from `PUBLIC_URL`, else
+ * the connection's Host header, honouring `x-forwarded-proto` behind a TLS proxy), `☁ l2` = the
+ * TurboWarp link with the token in the hostname (when `wildcardBase` is configured), and `☁ st` =
+ * `your link: <url>` (the project's URL field shows it, so a connected user needs no new UI); returns
+ * the mirror link, or null when it was refused.
  */
-export function claimFromProject(store, conn, request, { publicUrl, log = undefined } = {}) {
+export function claimFromProject(store, conn, request, { publicUrl, wildcardBase, turboProjectId, log = undefined } = {}) {
   const verdict = store.allocate();
   if (!verdict.ok) {
     conn.send([['☁ st', `all sessions are busy right now - try again in ~${Math.max(1, Math.round(verdict.retryMs / 1000))} s`]]);
     return null;
   }
-  const link = `${linkBaseUrl(request, publicUrl) ?? ''}/play/${verdict.token}`;
-  conn.send([['☁ link', link], ['☁ st', `your link: ${link}`]]);
+  const linkBase = linkBaseUrl(request, publicUrl);
+  conn.send(claimLinks(verdict.token, { linkBase, wildcardBase, turboProjectId }));
   log?.(`minted a personal link from inside the project (${store.stats().active}/${store.stats().capacity} slots busy)`);
-  return link;
+  return `${linkBase ?? ''}/play/${verdict.token}`;
 }
 
 const HEAD = (title) => `<!doctype html><html lang="en"><head><meta charset="utf-8">
