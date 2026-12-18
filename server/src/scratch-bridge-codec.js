@@ -8,13 +8,17 @@
 //
 // Messages (one per cloud-variable write):
 //   project -> bridge (cloud var `cq`):  encode("claim," + nonce)                  (28 digits)
-//   bridge -> project (cloud var `cr`):  encode("busy," + nonce)                   (26 digits)
+//   bridge -> project (cloud var `cr`):  encode("busy," + nonce)                   (26 digits, legacy)
+//                                        encode("busy," + nonce + ",f,c,")         (36 digits, with counts)
 //                                        encode("link,"   + nonce + ",p,t,") + payload
 //                                        encode("mirror," + nonce + ",p,t,") + payload
 // where p/t are 1-digit part/total numbers and payload is the encoded link split into chunks
 // that each fit one 256-char cloud value. The links themselves are encoded with the same table
 // (2 digits per character), so a full TurboWarp link (~103 symbols) travels as ~206 digits in
-// ONE chunk under the cap.
+// ONE chunk under the cap. The busy answer's f/c carry the slot counts the server knows when it
+// refused the mint (free/capacity, 1 digit each, clamped to 9): the claim screen says
+// "0/2 sessions free - try again in ~30 s" instead of a bare "all busy". Both busy shapes stay
+// valid forever (the 26-digit one has no counts; the project falls back to the old wording).
 //
 // The Scratch side parses these positionally: a fixed-size keyword ("link,"/"busy," = 5 symbols,
 // "mirror," = 7), then the 8-digit nonce, then part/total/payload at fixed offsets. That is why
@@ -110,6 +114,24 @@ export function parseClaimRequest(value) {
 }
 
 /**
+ * The busy answer for one refused mint. With the slot counts (free/capacity, both small
+ * non-negative integers) it is the 36-digit shape `busy,<nonce>,<f>,<c>,` -- the SAME framing the
+ * link/mirror answers use (keyword + nonce + three 1-digit fields + comma), so the project's
+ * positional parser handles it with the machinery it already has. Without counts (an older server
+ * on the other end of /bridge/mint) it falls back to the legacy 26-digit `busy,<nonce>`, which
+ * every project version parses. Counts are clamped to one digit (capacity > 9 deployments lose
+ * precision on the screen, never correctness).
+ */
+export function encodeBusyAnswer(nonce, free = null, capacity = null) {
+  if (!isNonce(nonce)) throw new Error(`codec: bad nonce ${JSON.stringify(nonce)}`);
+  const ok = (n) => Number.isInteger(n) && n >= 0;
+  if (ok(free) && ok(capacity)) {
+    return encode(`busy,${nonce},${Math.min(free, 9)},${Math.min(capacity, 9)},`);
+  }
+  return encode(`busy,${nonce}`);
+}
+
+/**
  * Split a link (the RAW string, not yet encoded) into chunks and build the full `cr` values for
  * one answer. Returns an array of 1..9 cloud-variable values (write them ~1.1 s apart: Scratch
  * paces cloud writes, docs/scratch-bridge.md "Pacing").
@@ -129,7 +151,9 @@ export function chunkAnswer(kind, nonce, payload) {
 /**
  * Parse one `cr` value exactly the way the project does (fixed offsets per keyword, then the
  * remainder is the payload). Returns
- *   { kind: 'busy', nonce }                      for the busy answer
+ *   { kind: 'busy', nonce, free, capacity }   for the busy answer; free/capacity are 1-digit
+ *                                             counts when present (the 36-digit shape), null
+ *                                             for the legacy 26-digit one
  *   { kind: 'link'|'mirror', nonce, part, total, payload }   payload as a STRING (decoded)
  * or null for anything malformed. `total` counts chunks of THIS kind, not all answers.
  */
@@ -141,7 +165,16 @@ export function parseAnswer(value) {
       const kind = head === 'link,' ? 'link' : 'busy';
       const nonce = decode(value.slice(10, 26));
       if (!isNonce(nonce)) return null;
-      if (kind === 'busy') return value.length === 26 ? { kind, nonce } : null;
+      if (kind === 'busy') {
+        if (value.length === 26) return { kind, nonce, free: null, capacity: null };
+        if (value.length === 36) {
+          const header = decode(value.slice(0, 36));
+          const m = /^busy,(\d{8}),(\d),(\d),$/.exec(header);
+          if (!m || m[1] !== nonce) return null;
+          return { kind, nonce, free: Number(m[2]), capacity: Number(m[3]) };
+        }
+        return null;
+      }
       // "link," + nonce + ",p,t," + payload: 18 header symbols = 36 digits
       if (value.length < 36) return null;
       const header = decode(value.slice(0, 36));

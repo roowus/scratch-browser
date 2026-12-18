@@ -210,6 +210,9 @@ var demo_st = "";           # the fake page's URL shown in the field (the cloud 
 # the last two slots (stage.gs), so the ring must stay at RING_K = 3.
 list symtab = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "/", "?", ":", "=", "&", "-", "%", "_", "+", "~", ","];
 var cq_state = 0;           # 0 fresh attempt, 1 waiting for the bridge, 2 links shown, 3 busy
+var cq_shown = 0;           # 1 once draw_scratch_screen took over the stage DURING THIS RUN
+                            #   (cq_state survives a green flag, so this run flag -- not the state
+                            #   alone -- tells the render loop the claim screen owns the stage)
 var cq_nonce = 0;           # the 8-digit nonce of the current attempt (10000000..99999999)
 var cq_cnt = 0;             # nonce entropy: bumped on every retry so a new attempt differs
 var cq_t = 0;               # timer() of the last cq write (the project re-asks every ~3 s)
@@ -217,6 +220,10 @@ var cq_n = 0;               # cq writes in the current attempt; > 10 regenerates
 var cq_seen = "";           # the raw `cr` value already handled (the poll reads changes)
 var cq_echo = 0;            # (read of `cq` so goboscript keeps the cloud variable)
 var cr_kw = "";             # parsed answer keyword: "link" / "mirror" / "busy"
+var cr_free = "0";          # parsed busy answer counts (the server's slot state when it refused
+var cr_cap = "0";           #   the mint: "0/2 sessions free"). "0" for the legacy 26-digit busy
+                            #   answer, which carries no counts (the screen falls back to the
+                            #   old generic busy wording then).
 var cr_nonce = "";          # parsed answer nonce
 var cr_part = 0;            # parsed part / total of the answer's chunking
 var cr_total = 0;
@@ -227,6 +234,9 @@ var cr_link_done = 0;       # 1 once the TurboWarp-link answer completed (it can
 var cr_mirror_done = 0;     # same for the mirror answer
 var link_tw = "";           # the decoded TurboWarp link ("" until its answer completed)
 var link_mirror = "";       # the decoded mirror link ("" until its answer completed)
+var mon_vis = 0;            # the copy_link monitor's visibility as WE think it is (1 shown, 0
+                            # hidden): `show list` / `hide list` are not readable, so the render
+                            # loop hides once when a frame proves we are connected (see monitor_hide)
 list cr_chunks;             # the collected chunks of the answer kind being assembled
 var dec_src = "";           # the digit string dec_pairs reads (cr, or a joined payload)
 var dec_out = "";           # dec_pairs result
@@ -644,6 +654,7 @@ proc demo_run {
     demo_mode = 1;
     fallback = 1;       # also silences the main render loop's drawing: on the "demo" broadcast seam the loop runs
                         # alongside (TurboWarp), and fallback = 1 keeps it off the screen (see mouse_poll / onflag)
+    monitor_hide;       # the tour owns every pixel: no claim monitor on top of it
     set_scene DEMO_W;
     cur_w = scene_w;
     cur_h = scene_h;
@@ -680,6 +691,11 @@ on "demo" {
 # drawn with the same pen + font machinery as everything else; the monitor carries the links.
 
 proc draw_scratch_screen {
+    if tw_ok == 1 {
+        cq_shown = 1;       # on TurboWarp this call means the bridge ANSWERED and the claim screen
+                            # took over the stage: the render loop must not paint the fallback
+                            # over it (cq_state alone cannot tell this -- it survives a green flag)
+    }
     erase_all;
     fill -60, 0, STAGE_W + 120, STAGE_H, C_FALLBACK;
     text_center 150, "Get a browser session", 2;
@@ -696,8 +712,17 @@ proc draw_scratch_screen {
         text_center 310, "the first opens the browser on turbowarp;", 1;
         text_center 335, "the second is the same session in the browser window.", 1;
     } elif cq_state == 3 {
-        text_center 250, "all sessions are busy - try later", 2;
-        text_center 310, "reload the page (or click) to try again.", 1;
+        # The server told us the slot counts with the busy answer ("0/2 sessions free"): say them
+        # and give the estimated wait (the mint refusal's own retry hint, ~30 s). The legacy
+        # 26-digit busy answer carries no counts -- keep the old generic wording for it.
+        if cr_cap + 0 > 0 {
+            text_center 250, cr_free & "/" & cr_cap & " sessions free", 2;
+            text_center 310, "try again in ~30 s.", 1;
+            text_center 340, "reload the page (or click) to try again.", 1;
+        } else {
+            text_center 250, "all sessions are busy - try later", 2;
+            text_center 310, "reload the page (or click) to try again.", 1;
+        }
     } else {
         text_center 250, "claiming a session for you...", 1;
     }
@@ -744,12 +769,31 @@ proc cq_send {
     cq_echo = cq;                      # the read keeps goboscript from dropping `cq`
 }
 
+# The copy_link monitor's VISIBILITY, switched at runtime (goboscript compiles `show <list>;` /
+# `hide <list>;` to the data_showlist / data_hidelist blocks). The monitor SHOWS while the claim
+# screen owns the stage -- waiting, claiming, busy, and once the links arrived (it is the one
+# selectable, copyable text place) -- and HIDES the moment browsing actually starts (a frame
+# proves the server connected; the render loop calls monitor_hide once then). mon_vis mirrors the
+# real visibility because it cannot be read back: every caller switches through these two procs.
+proc monitor_show {
+    show copy_link;
+    mon_vis = 1;
+}
+
+proc monitor_hide {
+    hide copy_link;
+    mon_vis = 0;
+}
+
 # The ONLY writer of the copy_link monitor (the render loop's ☁ link watcher is gated to TurboWarp).
 # The list is never appended to: it is DELETED and rebuilt from the arguments in one thread step (no
 # yield in between, so no other thread can interleave a delete or an add). An empty $item2 adds one
 # item. This is what keeps the monitor intentional at all times: one status item while claiming or
-# busy, exactly the two links on success, never junk, never a stale mix.
+# busy, exactly the two links on success, never junk, never a stale mix. Writing it also SHOWS the
+# monitor: everything we ever write here is meant to be seen (waiting / claiming / busy / links);
+# the connected state hides it elsewhere (monitor_hide from the render loop).
 proc cq_show_list item1, item2 {
+    monitor_show;
     delete copy_link;
     add $item1 to copy_link;
     if $item2 != "" {
@@ -782,7 +826,12 @@ proc cq_restart {
     cq_t = 0;
     cq_state = 1;
     cq_show_list "claiming a session...", "";
-    draw_scratch_screen;
+    if tw_ok == 0 {
+        draw_scratch_screen;    # Scratch: the claim screen owns the stage. On TurboWarp the
+                                # stage keeps its own waiting screens (the fallback at 6 s); the
+                                # claim screen takes over there only when the bridge ANSWERS
+                                # (cr_handle), so a cloud_host TurboWarp never flashes it.
+    }
     cq_send;
 }
 
@@ -791,7 +840,15 @@ proc cr_handle {
     if cr_nonce == cq_nonce and cq_state == 1 {
         if cr_kw == "busy" {
             cq_state = 3;
-            cq_show_list "all sessions are busy - try later", "";
+            # The busy answer carries the server's own counts ("0/2 sessions free", from the mint
+            # refusal) when it is the 36-digit shape; the legacy 26-digit one leaves cr_cap = 0 and
+            # the screen keeps the generic wording. The ~30 s retry hint is the server's own pacing
+            # wisdom (a slot frees when someone leaves; the project re-asks on a click anyway).
+            if cr_cap + 0 > 0 {
+                cq_show_list cr_free & "/" & cr_cap & " sessions free - try again in ~30 s", "";
+            } else {
+                cq_show_list "all sessions are busy - try later", "";
+            }
             draw_scratch_screen;
         } else {
             # Each answer kind collects separately: a new kind (link -> mirror) starts a fresh list.
@@ -894,10 +951,34 @@ proc cr_parse {
                 }
             }
         }
-    } elif head == "1130283483" and length cr == 26 {       # encode("busy,")
+    } elif head == "1130283483" and length cr == 26 {       # encode("busy,") - legacy, no counts
         dec_pairs 11, 26;
         cr_nonce = dec_out;
+        cr_free = "0";
+        cr_cap = "0";
         cr_kw = "busy";
+    } elif head == "1130283483" and length cr == 36 {       # encode("busy," + nonce + ",f,c,")
+        # The busy answer WITH the server's slot counts -- the same framing as a link answer
+        # (keyword + nonce + three 1-digit fields, comma-validated). A value that does not match
+        # EXACTLY is ignored (junk `cr` writes are a documented reality), never half-parsed.
+        dec_pairs 27, 28;                                   # the "," after the nonce
+        if dec_out == "," {
+            dec_pairs 29, 30;
+            cr_free = dec_out;                              # free slots when the mint was refused (0)
+            dec_pairs 31, 32;
+            if dec_out == "," {
+                dec_pairs 33, 34;
+                cr_cap = dec_out;                           # the server's slot capacity (e.g. 2)
+                dec_pairs 35, 36;
+                if dec_out == "," {
+                    dec_pairs 11, 26;
+                    cr_nonce = dec_out;
+                    cr_kw = "busy";
+                } else {
+                    cr_cap = "0";
+                }
+            }
+        }
     } elif head == "2218272724" and length cr >= 41 {       # encode("mirro") - head of "mirror,"
         dec_pairs 31, 32;
         if dec_out == "," {
@@ -1084,6 +1165,11 @@ onflag {
     hide;
     pen_up;
     erase_all;
+    mon_vis = 0;
+    monitor_hide;           # a previous run may have left the claim monitor visible: hidden until
+                            # something owns it again (the Scratch branch below, or the claim
+                            # thread's first cq_show_list)
+    cq_shown = 0;           # a fresh run: the claim screen has NOT taken over the stage yet
     tw_ok = $tw_is_turbowarp;
     fallback = 0;
     got_frame = 0;
@@ -1131,6 +1217,7 @@ onflag {
         # claim thread's very first pass send the request.
         cq_state = 0;
         fallback = 1;
+        monitor_show;           # the claim screen owns the stage; the monitor shows with it
         draw_scratch_screen;
     }
     send_hello;
@@ -1223,8 +1310,14 @@ onflag {
                 }
             }
             if tw_ok == 0 or timer() > FALLBACK_SECS {
-                if fallback == 0 {
-                    show_fallback;      # TurboWarp only: on Scratch the claim screen owns the stage
+                # On Scratch the claim screen owns the stage (fallback was set to 1 at the flag).
+                # On TurboWarp the fallback appears after FALLBACK_SECS -- UNLESS the bridge has
+                # already ANSWERED the early claim during THIS RUN (cq_shown): then the claim
+                # screen owns the stage and must not be painted over. (cq_state alone cannot tell:
+                # it survives a green flag -- a reloaded plain-TurboWarp page with links from the
+                # previous run must still get its fallback screen.)
+                if fallback == 0 and not (tw_ok == 1 and cq_shown == 1) {
+                    show_fallback;
                 }
             }
         }
@@ -1252,6 +1345,12 @@ onflag {
             if fallback == 1 {
                 draw_claim_lines;   # show it under the status (when connected, the URL field shows st instead)
             }
+        }
+        if got_frame == 1 and mon_vis == 1 {
+            # Browsing has started (a frame proves the server connected us): the claim monitor's
+            # job is done -- hide it (user request: the copy_link monitor must not sit on the stage
+            # while the browser is in use; it comes back with the next claim screen, cq_show_list).
+            monitor_hide;
         }
         mouse_poll;
         key_poll;
@@ -1798,21 +1897,23 @@ onflag {
 # monitor (docs/scratch-bridge.md). TWO hosts run it:
 #   - scratch.mit.edu (tw_ok == 0): always -- the cloud variables reach Scratch's clouddata, where
 #     the BRIDGE listens.
-#   - PLAIN TurboWarp, turbowarp.org/<id> with NO cloud_host (tw_ok == 1, fallback == 1, st idle):
-#     there the variables reach TurboWarp's DEFAULT cloud for Scratch-id projects
+#   - PLAIN TurboWarp, turbowarp.org/<id> with NO cloud_host (tw_ok == 1, st idle): there the
+#     variables reach TurboWarp's DEFAULT cloud for Scratch-id projects
 #     (clouddata.turbowarp.org), which the bridge listens to as well -- claiming a session for
-#     visitors who never leave turbowarp.org. The connection HAS a session whenever a server ever
-#     talks to us (frames flow -> fallback clears; a refusal sets st to its reason -- busy or
-#     "needs a fresh session"), so the claim thread only runs while NO server has said anything at
-#     all: on the plain link that never resolves, and the claim screen takes over the stage. On
-#     TurboWarp WITH a cloud_host the cq write would go to OUR server (which ignores it -- claiming
-#     never happens there, the separation the shipped flow is built on), so the fallback keeps its
-#     own busy/`press C` screen.
+#     visitors who never leave turbowarp.org.
+# The gate is `got_frame == 0` (no server has ever sent us a frame) plus an idle st, NOT the
+# fallback screen: the claim request is written the MOMENT the flag runs, not after the 6 s
+# FALLBACK_SECS timeout -- measured live, a plain-TurboWarp claim used to take ~11 s end to end
+# (6 s waiting for the fallback + ~1 s bridge reaction + ~4 x 1.1 s paced answer writes), and the
+# first 6 s were pure dead waiting. The request is harmless everywhere else: on TurboWarp WITH a
+# cloud_host the cq write goes to OUR server, which ignores it (claiming never happens there --
+# the separation the shipped flow is built on); a refusal (busy / needs a fresh session) sets st
+# to its reason, which stops the thread; frames flowing set got_frame = 1, which stops it too.
 onflag {
     forever {
         if tw_ok == 0 {
             scratch_claim;
-        } elif fallback == 1 and (st == "" or st == "0" or st == "waiting for the project...") {
+        } elif got_frame == 0 and (st == "" or st == "0" or st == "waiting for the project...") {
             scratch_claim;
         }
         wait 0.1;

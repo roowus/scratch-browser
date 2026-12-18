@@ -348,7 +348,12 @@ export function linkBaseUrl(request, publicUrl) {
 export function claimFromProject(store, conn, request, { publicUrl, wildcardBase, turboProjectId, log = undefined } = {}) {
   const verdict = store.allocate();
   if (!verdict.ok) {
-    conn.send([['☁ st', `all sessions are busy right now - try again in ~${Math.max(1, Math.round(verdict.retryMs / 1000))} s`]]);
+    // The busy status carries the counts the server KNOWS (free = capacity - active) plus the
+    // retry hint: the project shows it in the URL field, so "0/2 sessions free" is the honest
+    // state of the world, not a guess.
+    const stats = store.stats();
+    const free = Math.max(0, stats.capacity - stats.active);
+    conn.send([['☁ st', `all sessions are busy right now (${free}/${stats.capacity} sessions free) - try again in ~${Math.max(1, Math.round(verdict.retryMs / 1000))} s`]]);
     return null;
   }
   const linkBase = linkBaseUrl(request, publicUrl);
@@ -393,11 +398,11 @@ function claimPage(stats) {
   );
 }
 
-function fullPage(retrySeconds) {
+function fullPage(retrySeconds, capacity) {
   return (
     HEAD('Scratch Browser - all slots busy') +
     `<h1>All slots are busy</h1>
-<p>Every browsing session on this server is in use. Slots free up as people leave - it usually takes a few minutes.</p>
+<p>Every browsing session on this server is in use (0 of ${capacity} free). Slots free up as people leave - it usually takes a few minutes.</p>
 <p>Try again in about <strong>${retrySeconds} seconds</strong>: go back and press the button once more.</p>
 <p><a href="/claim">Back to the claim page</a></p>` +
     FOOT
@@ -455,9 +460,15 @@ function mintForBridge(store, req, res, { bridgeSecret, log }) {
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
     res.end(JSON.stringify({ ok: true, token: verdict.token, expiresAt: verdict.expiresAt }));
   } else {
-    log?.(`bridge mint refused: all ${store.stats().capacity} slots busy`);
+    // The busy reply carries the slot counts (free/capacity) the bridge folds into its busy answer
+    // -- the claim screen says "0/2 sessions free - try again in ~30 s" instead of a bare "all
+    // busy". When full, free is 0 by definition; capacity is the store's (MAX_SESSIONS minus
+    // CLAIM_RESERVE).
+    const stats = store.stats();
+    const free = Math.max(0, stats.capacity - stats.active);
+    log?.(`bridge mint refused: all ${stats.capacity} slots busy (${free} free)`);
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-    res.end(JSON.stringify({ ok: false, retryMs: verdict.retryMs }));
+    res.end(JSON.stringify({ ok: false, retryMs: verdict.retryMs, free, capacity: stats.capacity }));
   }
 }
 
@@ -506,7 +517,7 @@ export function createClaimHandler({ store, fallback, playerFile, bridgeSecret, 
           res.end();
         } else {
           log?.(`claim refused: all ${store.stats().capacity} slots busy`);
-          html(res, 503, fullPage(Math.round(verdict.retryMs / 1000)), { 'retry-after': String(Math.max(1, Math.round(verdict.retryMs / 1000))) });
+          html(res, 503, fullPage(Math.round(verdict.retryMs / 1000), store.stats().capacity), { 'retry-after': String(Math.max(1, Math.round(verdict.retryMs / 1000))) });
         }
         return;
       } else if (req.method === 'POST' && pathname === '/bridge/mint') {

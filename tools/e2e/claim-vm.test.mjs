@@ -24,8 +24,38 @@ const runClaimFlow = async (t) => {
   // scratch-vm is a CommonJS install; anchor a require at its node_modules (like /tmp/probe/checkload.cjs).
   const vmRequire = createRequire(path.join(VM_MODULES, 'scratch-vm', 'package.json'));
   const VirtualMachine = vmRequire('scratch-vm');
+  const JSZip = vmRequire('/home/lewis/orca/workspaces/scratch-browser/manta-2/tools/package/node_modules/@turbowarp/jszip');
   const codec = await import('../../server/src/scratch-bridge-codec.js');
-  const sb3 = await buildBrowserProject({});
+  let sb3 = await buildBrowserProject({});
+  // The goboscript BUILD carries no monitor entries: the DELIVERABLE bake adds the copy_link list
+  // monitor (the one selectable-text place, /tmp/probe/bake-scratch.cjs showCopyLinkMonitor). The
+  // show/hide blocks only act on a monitor that exists, so the test loads the project the way the
+  // baked deliverable ships: monitor injected, visible, at the bottom of the stage.
+  {
+    const zip = await JSZip.loadAsync(sb3);
+    const proj = new Function(`return (${await zip.file('project.json').async('string')})`)();
+    const main = proj.targets.find((sp) => sp.name === 'main');
+    if (!main?.lists?.copy_link) throw new Error('claim-vm: the build has no copy_link list');
+    proj.monitors = (proj.monitors ?? []).filter((m) => !(m.params && m.params.LIST === 'copy_link'));
+    proj.monitors.push({
+      id: 'copy_link',
+      mode: 'list',
+      opcode: 'data_listcontents',
+      params: { LIST: 'copy_link' },
+      spriteName: 'main',
+      value: [],
+      width: 280,
+      height: 76,
+      x: 8,
+      y: 276,
+      visible: true,
+      sliderMin: 0,
+      sliderMax: 100,
+      isDiscrete: true,
+    });
+    zip.file('project.json', JSON.stringify(proj));
+    sb3 = await zip.generateAsync({ type: 'nodebuffer' });
+  }
   const vm = new VirtualMachine();
   t.after(() => {
     try { vm.stopAll(); } catch { /* already stopped */ }
@@ -49,16 +79,26 @@ const runClaimFlow = async (t) => {
     if (v) v.value = value;
     return !!v;
   };
+  // The copy_link monitor's VISIBILITY: `show list` / `hide list` flip the isMonitored flag of the
+  // monitor block scratch-vm keeps in runtime.monitorBlocks (keyed by the monitor id, which is the
+  // list's id here), which is what the renderer shows.
+  const monitorVisible = () => {
+    const mb = vm.runtime.monitorBlocks.getBlock('copy_link');
+    return mb ? !!mb.isMonitored : undefined;
+  };
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  return { vm, codec, get, set, wait };
+  return { vm, codec, get, set, monitorVisible, wait };
 };
 
 test('scratch claim: cq carries a valid encoded claim request the bridge can parse', { skip: !vmAvailable && 'no scratch-vm install (SCRATCHVM_MODULES)' }, async (t) => {
-  const { codec, get, wait } = await runClaimFlow(t);
-  await wait(1500);
+  const { codec, get, monitorVisible, wait } = await runClaimFlow(t);
+  await wait(700);
+  // The claim goes out IMMEDIATELY on the flag (user-reported ~11 s plain-TurboWarp claims started
+  // with 6 s of dead waiting before the first cq write; the request is harmless everywhere else).
   const claim = codec.parseClaimRequest(get('☁ cq'));
-  assert.ok(claim, `cq is a parseable claim request: ${JSON.stringify(get('☁ cq'))}`);
+  assert.ok(claim, `cq is a parseable claim request already at ~0.7 s: ${JSON.stringify(get('☁ cq'))}`);
   assert.match(claim.nonce, /^[1-9][0-9]{7}$/);
+  assert.equal(monitorVisible(), true, 'the copy_link monitor is SHOWN while claiming');
 });
 
 test('scratch claim: link + mirror answers decode into copy_link in order, state -> 2', { skip: !vmAvailable && 'no scratch-vm install (SCRATCHVM_MODULES)' }, async (t) => {
@@ -86,13 +126,37 @@ test('scratch claim: link + mirror answers decode into copy_link in order, state
 });
 
 test('scratch claim: the busy answer sets the busy state and the monitor says so (no links invented)', { skip: !vmAvailable && 'no scratch-vm install (SCRATCHVM_MODULES)' }, async (t) => {
+  const { codec, get, set, monitorVisible, wait } = await runClaimFlow(t);
+  await wait(1500);
+  const { nonce } = codec.parseClaimRequest(get('☁ cq'));
+  // The COUNTED busy answer (the 36-digit shape the bridge now sends, docs/scratch-bridge.md):
+  // the screen says the server's own slot counts plus the ~30 s retry hint.
+  set('☁ cr', codec.encodeBusyAnswer(nonce, 0, 2));
+  await wait(400);
+  assert.equal(get('cq_state'), 3, 'the screen shows the busy state');
+  assert.deepEqual([...(get('copy_link') ?? [])], ['0/2 sessions free - try again in ~30 s'], 'the monitor says the counts');
+  assert.equal(monitorVisible(), true, 'the monitor stays SHOWN on the busy screen (it is the status)');
+  // The legacy 26-digit shape (an older bridge) still parses and falls back to the generic wording.
+  set('cq_state', 1);
+  set('☁ cr', codec.encode(`busy,${nonce}`));
+  await wait(400);
+  assert.equal(get('cq_state'), 3);
+  assert.deepEqual([...(get('copy_link') ?? [])], ['all sessions are busy - try later'], 'legacy busy: the old generic wording');
+});
+
+test('scratch claim: a malformed counted busy answer is ignored, never half-parsed', { skip: !vmAvailable && 'no scratch-vm install (SCRATCHVM_MODULES)' }, async (t) => {
   const { codec, get, set, wait } = await runClaimFlow(t);
   await wait(1500);
   const { nonce } = codec.parseClaimRequest(get('☁ cq'));
-  set('☁ cr', codec.encode(`busy,${nonce}`));
+  // keyword + nonce + only ONE count field + trailing comma: wrong length, no branch matches.
+  set('☁ cr', codec.encode(`busy,${nonce},2,`));
   await wait(400);
-  assert.equal(get('cq_state'), 3, 'the screen shows "all sessions are busy - try later"');
-  assert.deepEqual([...(get('copy_link') ?? [])], ['all sessions are busy - try later'], 'the monitor says busy, never a link');
+  assert.equal(get('cq_state'), 1, 'still waiting: the malformed busy answer was ignored');
+  // And a well-formed counted answer still lands afterwards (the poll watches for changes).
+  set('☁ cr', codec.encodeBusyAnswer(nonce, 1, 4));
+  await wait(400);
+  assert.equal(get('cq_state'), 3);
+  assert.deepEqual([...(get('copy_link') ?? [])], ['1/4 sessions free - try again in ~30 s']);
 });
 
 test('scratch claim: an answer for ANOTHER visitor nonce is ignored while we wait', { skip: !vmAvailable && 'no scratch-vm install (SCRATCHVM_MODULES)' }, async (t) => {

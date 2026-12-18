@@ -49,8 +49,11 @@
 //   TURBOWARP_PROJECT_ID       project id in the TurboWarp links (default 1452639247)
 //   BRIDGE_CLAIM_TTL_MINUTES   TTL of minted tokens, minutes (default 30, like AUTO_CLAIM_TTL_MIN)
 //   BRIDGE_NONCE_TTL_SECONDS   how long a seen nonce stays remembered (default 300)
-//   BRIDGE_WRITE_INTERVAL_MS   minimum spacing between clouddata writes (default 1100; Scratch
+//   BRIDGE_WRITE_INTERVAL_MS   minimum spacing between SCRATCH-cloud writes (default 1100; Scratch
 //                              paces cloud writes — DO NOT go much lower)
+//   BRIDGE_TW_WRITE_INTERVAL_MS  the same for the TURBOWARP channel (default 600; verified live
+//                              2026-12 against clouddata.turbowarp.org: every write delivered in
+//                              order at 0.6 s spacing; ~200 ms reorders, 50 ms loses writes)
 //   CLOUD_DATA_URL             Scratch wss endpoint (default wss://clouddata.scratch.mit.edu)
 //   TW_CLOUD_URL               TurboWarp wss endpoint (default wss://clouddata.turbowarp.org);
 //                              set to "" to listen on the Scratch channel only
@@ -59,7 +62,7 @@ import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { WebSocket } from 'ws';
 import {
-  encode, parseClaimRequest, chunkAnswer,
+  encode, parseClaimRequest, chunkAnswer, encodeBusyAnswer,
 } from './scratch-bridge-codec.js';
 import { claimLinks } from './claim.js';
 
@@ -400,10 +403,14 @@ export function createBridge({ registry, queue, send, mint, crVar = CR_VAR_DEFAU
       }
       let writes;
       if (!result.ok) {
-        // The honest busy answer (docs/scratch-bridge.md): one write, the project shows
-        // "all sessions are busy - try later". Nothing is minted.
-        onLog(`claim ${nonce}: all sessions busy (retry in ~${Math.round((result.retryMs ?? 30_000) / 1000)} s)`);
-        writes = [[crVar, encode(`busy,${nonce}`)]];
+        // The honest busy answer (docs/scratch-bridge.md): one write carrying the counts the server
+        // refused with (free/capacity, e.g. "0/2 sessions free - try again in ~30 s"); the legacy
+        // 26-digit shape when the server did not send counts. Nothing is minted.
+        const counts = Number.isInteger(result.free) && Number.isInteger(result.capacity)
+          ? ` (${result.free}/${result.capacity} free)`
+          : '';
+        onLog(`claim ${nonce}: all sessions busy${counts} (retry in ~${Math.round((result.retryMs ?? 30_000) / 1000)} s)`);
+        writes = [[crVar, encodeBusyAnswer(nonce, result.free, result.capacity)]];
       } else {
         writes = answersFor({ nonce, updates: result.updates, crVar });
         onLog(`claim ${nonce}: minted -> ${writes.length} cloud write(s) queued on ${channel}`);
@@ -453,7 +460,16 @@ export async function startBridge(config = {}) {
     });
     if (!res.ok) throw new Error(`/bridge/mint HTTP ${res.status}`);
     const body = await res.json();
-    if (!body.ok) return { ok: false, retryMs: body.retryMs ?? 30_000 };
+    if (!body.ok) {
+      // The busy reply carries the slot counts the screen shows ("0/2 sessions free"): null when
+      // an older server omits them (the busy answer then stays the legacy 26-digit shape).
+      return {
+        ok: false,
+        retryMs: body.retryMs ?? 30_000,
+        free: Number.isInteger(body.free) ? body.free : null,
+        capacity: Number.isInteger(body.capacity) ? body.capacity : null,
+      };
+    }
     // The links are built by the SAME helper the server uses for the auto-claim and the `c` event
     // (server/src/claim.js claimLinks): one link shape everywhere.
     return {
@@ -463,13 +479,16 @@ export async function startBridge(config = {}) {
     };
   };
 
-  // TWO channels, each with its OWN paced write queue (the >= 1.1 s limit is per server, and a
-  // burst of answers on one channel must not delay the other channel's answer):
-  //   scratch   - Scratch's own clouddata (signed-in cookie required; nothing is pushed on connect)
-  //   turbowarp - TurboWarp's default cloud for Scratch-id projects (no account; a browser
-  //               User-Agent is REQUIRED; stored values are pushed right after the handshake, hence
-  //               the connect grace that swallows them)
+  // TWO channels, each with its OWN paced write queue (a burst of answers on one channel must not
+  // delay the other channel's answer). Pacing is PER CHANNEL because the clouds differ:
+  //   scratch   - Scratch's own clouddata: keep >= ~1.1 s between writes on one variable
+  //               (BRIDGE_WRITE_INTERVAL_MS; nothing is pushed on connect)
+  //   turbowarp - TurboWarp's default cloud: VERIFIED LIVE 2026-12 (two connections, values read
+  //               back off a second socket) that 0.6 s spacing on the SAME variable delivers every
+  //               write, in order, with no loss -- the answer chunks arrive in ~2 s instead of ~4
+  //               (BRIDGE_TW_WRITE_INTERVAL_MS).
   const writeIntervalMs = Number(env.BRIDGE_WRITE_INTERVAL_MS ?? 1100) || 1100;
+  const twWriteIntervalMs = Number(env.BRIDGE_TW_WRITE_INTERVAL_MS ?? 600) || 600;
   const twUrl = env.TW_CLOUD_URL === '' ? null : (env.TW_CLOUD_URL ?? TW_CLOUD_URL);
   const channels = [
     {
@@ -479,6 +498,7 @@ export async function startBridge(config = {}) {
       origin: SCRATCH_ORIGIN,
       userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126 Safari/537.36 scratch-browser-bridge',
       connectGraceMs: 0,
+      writeIntervalMs,
     },
     ...(twUrl
       ? [{
@@ -489,6 +509,7 @@ export async function startBridge(config = {}) {
           userAgent: BROWSER_UA,
           connectGraceMs: 2500, // TurboWarp pushes the stored cq values right after the handshake
           handshakeIntervalMs: 0, // a repeat handshake CLOSES the TurboWarp socket (4000) - ws pings keep it alive
+          writeIntervalMs: twWriteIntervalMs,
         }]
       : []),
   ];
@@ -505,7 +526,7 @@ export async function startBridge(config = {}) {
   for (const channel of channels) {
     let client; // captured by the queue's write closure below
     const queue = createWriteQueue({
-      minIntervalMs: writeIntervalMs,
+      minIntervalMs: channel.writeIntervalMs ?? writeIntervalMs,
       write: ([name, value]) => new Promise((resolve) => {
         client.send({ method: 'set', name, value });
         if (channel.name === CHANNEL_SCRATCH && name === crVar) pendingScratchCheck = { value, at: Date.now() };
@@ -549,7 +570,7 @@ export async function startBridge(config = {}) {
   });
 
   for (const client of clients) client.open();
-  log2(`scratch-bridge up: listening on ${cqVar} of project ${projectId} on ${channels.map((c) => c.name).join(' + ')}, answering on ${crVar} (same channel as the request); mints via ${bridgeUrl} (TTL ${ttlMinutes} min, nonce TTL 5 min, >=${writeIntervalMs} ms between writes per channel)`);
+  log2(`scratch-bridge up: listening on ${cqVar} of project ${projectId} on ${channels.map((c) => c.name).join(' + ')}, answering on ${crVar} (same channel as the request); mints via ${bridgeUrl} (TTL ${ttlMinutes} min, nonce TTL 5 min, per-channel write pacing ${channels.map((c) => `${c.name}>=${c.writeIntervalMs} ms`).join(', ')})`);
   return { clients, queues, registry, bridge };
 }
 

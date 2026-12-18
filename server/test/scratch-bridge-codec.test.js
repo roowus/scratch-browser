@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import {
   SYMBOLS, MAX_CLOUD_VALUE, CLAIM_PREFIX, LINK_PREFIX, MIRROR_PREFIX, BUSY_PREFIX,
   encode, decode, isNonce, maxPayloadSymbols, encodeClaimRequest, parseClaimRequest,
-  chunkAnswer, parseAnswer, createResponseCollector,
+  chunkAnswer, parseAnswer, createResponseCollector, encodeBusyAnswer,
 } from '../src/scratch-bridge-codec.js';
 
 const NONCE = '12345678';
@@ -87,16 +87,25 @@ test('claim request parse rejects garbage, other keywords and wrong widths', () 
   assert.equal(parseClaimRequest('9'.repeat(60)), null);
 });
 
-test('the busy answer is one 26-digit value: keyword + nonce, nothing else', () => {
-  const values = chunkAnswerBusy();
-  function chunkAnswerBusy() {
-    // the bridge writes the busy answer directly (no payload); mirror it here via encode
-    return [encode(`busy,${NONCE}`)];
-  }
-  const [value] = values;
-  assert.equal(value.length, 26);
-  assert.equal(value, BUSY_PREFIX + encode(NONCE));
-  assert.deepEqual(parseAnswer(value), { kind: 'busy', nonce: NONCE });
+test('the busy answer comes in two shapes: legacy 26 digits, or 32 with the slot counts', () => {
+  // Legacy (an older server without counts): keyword + nonce, nothing else.
+  const legacy = encodeBusyAnswer(NONCE);
+  assert.equal(legacy.length, 26);
+  assert.equal(legacy, BUSY_PREFIX + encode(NONCE));
+  assert.deepEqual(parseAnswer(legacy), { kind: 'busy', nonce: NONCE, free: null, capacity: null });
+  // With counts (encodeBusyAnswer from the /bridge/mint busy reply): "busy,nonce,f,c," -- the SAME
+  // framing as a link answer (three 1-digit fields, comma-validated). 0/2 free is the real shape.
+  const counted = encodeBusyAnswer(NONCE, 0, 2);
+  assert.equal(counted.length, 36);
+  assert.equal(counted, BUSY_PREFIX + encode(NONCE) + encode(',0,2,'));
+  assert.deepEqual(parseAnswer(counted), { kind: 'busy', nonce: NONCE, free: 0, capacity: 2 });
+  assert.deepEqual(parseAnswer(encodeBusyAnswer('87654321', 1, 4)), { kind: 'busy', nonce: '87654321', free: 1, capacity: 4 });
+  // Counts are clamped to one digit (capacity > 9 loses screen precision, never correctness).
+  assert.deepEqual(parseAnswer(encodeBusyAnswer(NONCE, 0, 12)), { kind: 'busy', nonce: NONCE, free: 0, capacity: 9 });
+  // No counts at all (null) falls back to the legacy shape, and non-integer counts too.
+  assert.equal(encodeBusyAnswer(NONCE, null, null), legacy);
+  assert.equal(encodeBusyAnswer(NONCE, 0.5, 2), legacy);
+  assert.throws(() => encodeBusyAnswer('02345678', 0, 2), /bad nonce/, 'the nonce rule holds in both shapes');
 });
 
 test('a full TurboWarp link fits ONE link chunk under the 256-char cloud cap', () => {
@@ -172,7 +181,9 @@ test('parseAnswer rejects malformed answers: bad keyword, bad nonce, missing com
   assert.equal(parseAnswer(encode('bogus,') + encode(NONCE).padEnd(26, '0')), null, 'unknown keyword');
   assert.equal(parseAnswer(encode('link,') + encode('02345678') + encode(',1,1,')), null, 'nonce must start 1..9');
   assert.equal(parseAnswer(encode('link,') + encode('12345678') + encode('1,1,')), null, 'missing leading comma of ",p,t,"');
-  assert.equal(parseAnswer(encode('busy,') + encode('12345678') + encode('x')), null, 'busy has no payload');
+  assert.equal(parseAnswer(encode('busy,') + encode('12345678') + encode('x')), null, 'busy legacy has no payload');
+  assert.equal(parseAnswer(encode('busy,') + encode('12345678') + encode(',1,')), null, 'busy counts need BOTH digits and the trailing comma');
+  assert.equal(parseAnswer(encode('busy,') + encode('12345678') + encode(',1,') + '00'), null, 'an out-of-table count field rejects the whole value');
   assert.equal(parseAnswer(encode('link,') + encode('12345678') + encode(',0,1,') + encode('a')), null, 'part 0');
   assert.equal(parseAnswer(encode('link,') + encode('12345678') + encode(',2,1,') + encode('a')), null, 'part > total');
 });
@@ -185,7 +196,7 @@ test('the docs example handshake round-trips end to end: claim -> link + mirror 
   const token = 'AbCdEfGhIjKlMnOpQrStUv';
   const tw = chunkAnswer('link', parsedClaim.nonce, `${TW_LINK.slice(0, -token.length)}${token}`);
   const mirror = chunkAnswer('mirror', parsedClaim.nonce, MIRROR_LINK);
-  const busy = [encode(`busy,${parsedClaim.nonce}`)];
+  const busy = [encodeBusyAnswer(parsedClaim.nonce, 0, 2)];
   for (const v of [...tw, ...mirror, ...busy]) {
     assert.match(v, /^\d+$/, 'every value is cloud-safe digits');
     assert.ok(v.length <= 256);
@@ -193,5 +204,5 @@ test('the docs example handshake round-trips end to end: claim -> link + mirror 
   const collector = createResponseCollector();
   const answers = [...tw, ...mirror].map(parseAnswer).map((a) => collector.add(a)).filter(Boolean);
   assert.deepEqual(answers, [TW_LINK, MIRROR_LINK], 'the project puts exactly these two links into copy_link');
-  assert.deepEqual(parseAnswer(busy[0]), { kind: 'busy', nonce: NONCE });
+  assert.deepEqual(parseAnswer(busy[0]), { kind: 'busy', nonce: NONCE, free: 0, capacity: 2 });
 });

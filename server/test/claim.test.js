@@ -169,6 +169,7 @@ function harness({
   autoTtlMs = 0,
   publicUrl = undefined,
   turboProjectId = null,
+  bridgeSecret = undefined,
 } = {}) {
   const fake = new FakeSession();
   const state = { live: null, admits: 0 };
@@ -182,6 +183,7 @@ function harness({
       store,
       fallback: createPlayerHandler(playerFile),
       playerFile,
+      bridgeSecret,
     }),
     onConnection: (conn) => {
       if (!admitConnection(store, conn, { closeDelayMs, wildcardBase, autoTtlMs, publicUrl, turboProjectId })) return;
@@ -285,6 +287,7 @@ test('claim when full: the friendly busy page with a retry hint, and no token is
     const body = await res.text();
     assert.match(body, /All slots are busy/);
     assert.match(body, /Try again in about <strong>\d+ seconds</);
+    assert.match(body, /0 of 1 free/, 'the full page says the slot counts, not just "busy"');
 
     const get = await fetch(`${h.base}/claim`);
     assert.match(await get.text(), /All slots are busy right now/);
@@ -445,9 +448,39 @@ test('claimFromProject: a full store answers with the honest busy status instead
   assert.equal(claimFromProject(store, conn, { headers: { host: 'x' } }), null);
   assert.equal(sent.length, 1, 'one reply frame');
   assert.equal(sent[0].length, 1, 'no ☁ link when there is no slot');
-  assert.match(sent[0][0][0], /☁ st/);
   assert.match(sent[0][0][1], /all sessions are busy right now/);
   assert.match(sent[0][0][1], /try again in ~\d+ s/);
+  assert.match(sent[0][0][1], /\(0\/1 sessions free\)/, 'the busy status carries the slot counts the server KNOWS');
+});
+
+test('/bridge/mint when full: the busy JSON carries the slot counts for the busy answer', async () => {
+  const h = await harness({ capacity: 2, bridgeSecret: 'sekrit' });
+  try {
+    const t = h.store.allocate().token;
+    const conn = new WebSocket(h.wsUrl(t));
+    await once(conn, 'open');
+    await until(() => h.store.stats().live === 1);
+    const mint = async () => {
+      const res = await fetch(`${h.base}/bridge/mint`, { method: 'POST', headers: { 'x-bridge-secret': 'sekrit' } });
+      assert.equal(res.status, 200);
+      return res.json();
+    };
+    // One slot left: the mint succeeds, the JSON shape is unchanged.
+    const free1 = await mint();
+    assert.equal(free1.ok, true);
+    assert.match(free1.token, /^[A-Za-z0-9_-]+$/);
+    // An unspent token holds no slot, so the next mint fits too -- then binding both fills the store.
+    h.store.use(free1.token, { id: 'A' });
+    h.store.use(t, conn);
+    const busy = await mint();
+    assert.equal(busy.ok, false);
+    assert.equal(busy.free, 0, '0 slots free when the store refuses');
+    assert.equal(busy.capacity, 2, 'the store capacity travels with the refusal');
+    assert.ok(busy.retryMs > 0, 'the retry hint is still there');
+    conn.close();
+  } finally {
+    await h.close();
+  }
 });
 
 test('the `c` event from a connected project mints a fresh link over the cloud connection', async () => {

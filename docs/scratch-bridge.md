@@ -110,10 +110,19 @@ encode("claim,") + encode(nonce)          nonce = 8 digits, 10000000..99999999
 **Answers, bridge → everyone on `☁ cr`** — three kinds:
 
 ```
-busy:    encode("busy," + nonce)                                   exactly 26 digits
+busy:    encode("busy," + nonce)                                   exactly 26 digits (legacy)
+         encode("busy," + nonce + ",f,c,")                         exactly 36 digits (with counts)
 link:    encode("link,"   + nonce + ",p,t,") + encode(chunk)       header 36 digits, payload from 37
 mirror:  encode("mirror," + nonce + ",p,t,") + encode(chunk)       header 40 digits, payload from 41
 ```
+
+The counted busy shape carries the slot counts the server KNOWS when it refused the mint — `f` =
+free slots (0 when full), `c` = the claim capacity (MAX_SESSIONS minus CLAIM_RESERVE), 1 digit
+each, comma-validated like a link answer's fields. The claim screen says
+**"0/2 sessions free - try again in ~30 s"** instead of a bare "all busy". Both busy shapes stay
+valid forever: the legacy one has no counts (the project keeps the old generic wording), and an
+older project ignores the counts it does not know about. `/bridge/mint`'s busy JSON sends
+`{ ok:false, retryMs, free, capacity }`; the bridge folds them in via `encodeBusyAnswer()`.
 
 `p`/`t` are 1-digit part/total numbers (1..9): an answer longer than one cloud value is written as
 `p = 1..t` consecutive writes, each ≤ 256 digits, and the receiver joins the parts **in arrival
@@ -138,6 +147,13 @@ lists them in that order: TurboWarp first, mirror second.
    nonce was one of the same few values and the bridge's one-claim-per-nonce dedupe silently ate
    the claims of everyone who loaded the page after someone else. `copy_link` starts as
    `["claiming a session..."]` so the monitor visibly exists.
+   On PLAIN TurboWarp the claim used to start only when the fallback screen appeared
+   (FALLBACK_SECS = 6 s of dead waiting before the first write) — a full claim took ~11 s measured
+   live. The request is now written the MOMENT the flag runs (the gate is `got_frame == 0` + an
+   idle `st`, not the fallback screen): it is harmless everywhere (a cloud_host TurboWarp's `cq`
+   reaches OUR server, which ignores it; a refusal sets `st` and stops the thread; frames set
+   `got_frame = 1` and stop it too). Measured in a headless VM playing the bridge: flag → both
+   links visible in ~2.7 s (was ~10.2 s).
 2. **Retry.** The request is re-written every ~3 s (Scratch paces cloud writes harder than
    TurboWarp; several visitors share the ONE `cq` variable, so overwrites are expected). After ~30
    s without an answer the project **regenerates the nonce** and starts over — this also escapes a
@@ -155,16 +171,26 @@ lists them in that order: TurboWarp first, mirror second.
    `/claim` page and `c`-event flows are untouched. Every slot busy → `{ ok:false }` and nothing is
    minted.
 5. **Answer (bridge).** On success the bridge writes the link chunks, then the mirror chunks, ON
-   THE CHANNEL THE REQUEST CAME FROM, spaced **≥ 1.1 s apart** (Scratch paces cloud writes;
-   `BRIDGE_WRITE_INTERVAL_MS`, per channel). On `{ ok:false }` it writes the single busy answer.
-   Both travel with the visitor's nonce.
+   THE CHANNEL THE REQUEST CAME FROM, paced PER CHANNEL (each channel has its own write queue):
+   **≥ 1.1 s apart on Scratch** (Scratch paces cloud writes; `BRIDGE_WRITE_INTERVAL_MS`), **≥ 0.6 s
+   apart on TurboWarp** (`BRIDGE_TW_WRITE_INTERVAL_MS` — verified live 2026-12 with two connections
+   against clouddata.turbowarp.org: every write delivered, in order, at 0.6 s spacing; ~200 ms
+   reorders and 50 ms spacing loses writes, so 600 ms keeps a 3x margin). On `{ ok:false }` it
+   writes the single busy answer, carrying the refusal's free/capacity counts when the server sent
+   them. Both travel with the visitor's nonce.
 6. **Show (project).** The claim loop polls `cr` every pass (~6 fps minimum): a changed value is
    parsed positionally; a nonce match collects the chunk. When a kind's parts are complete the
    decoded text REPLACES the stub (first kind) or is appended (second). When BOTH links are in
    `copy_link` the screen says **"your links are in the list - open one"**. A busy answer for our
-   nonce switches the screen to **"all sessions are busy - try later"**; a click or the green flag
-   retries. Answers for OTHER nonces are ignored — that is what keeps concurrent visitors apart on
-   the two shared variables.
+   nonce switches the screen to **"0/2 sessions free - try again in ~30 s"** (the counts from the
+   36-digit busy shape; the legacy 26-digit one keeps the old **"all sessions are busy - try
+   later"**); a click or the green flag retries. Answers for OTHER nonces are ignored — that is
+   what keeps concurrent visitors apart on the two shared variables.
+   The `copy_link` monitor's VISIBILITY is switched at runtime with `show list` / `hide list`
+   (goboscript compiles these to the data_showlist / data_hidelist blocks): SHOWN whenever the
+   claim thread writes it (waiting, claiming, busy, links) and HIDDEN the moment a frame proves the
+   server connected us (browsing started) — the render loop hides it once, `mon_vis` mirrors the
+   un-readable state.
 
 A visitor who is **not signed in to Scratch** cannot write cloud variables (the player drops the
 set client-side); the screen keeps saying "claiming..." with the hint to sign in. The bridge cannot
@@ -227,8 +253,10 @@ What scratch-gui's CloudProvider does, and what the bridge reproduces (server/sr
   another feasibility finding); names must start with `☁ `; a variable that does not exist in the
   sb3 is accepted and pushed anyway (that is how `cq`/`cr` worked BEFORE the new project upload —
   the bridge could be deployed first).
-- Rate limits: keep ≥ ~1.1 s between two writes on the same variable (the bridge paces GLOBALLY to
-  stay well clear); reads are pushes, free.
+- Rate limits: keep ≥ ~1.1 s between two writes on the same variable ON SCRATCH (the bridge paces
+  per channel to stay well clear); on TURBOWARP's default cloud 0.6 s on one variable is verified
+  safe (every write delivered, in order; ~200 ms reorders, 50 ms loses writes — the bridge uses
+  600 ms). Reads are pushes, free.
 
 ## Tests
 
@@ -303,21 +331,25 @@ Notes:
    claiming a session for you..." and the `copy_link` monitor (bottom) shows "claiming a session...".
 2. On the VPS: `docker compose --profile bridge logs -f bridge` — within ~3 s a line
    `claim <nonce>: minted -> N cloud write(s) queued` appears, then the `wrote ☁ cr = ...` lines.
-3. Back on the project page: after ~N × 1.1 s the screen changes to **"your links are in the list -
-   open one"** and the monitor lists TWO links: the TurboWarp link first, the mirror second.
+3. Back on the project page: after ~2-3 s on plain TurboWarp (the claim goes out on the flag, the
+   TurboWarp channel paces 0.6 s; Scratch's channel stays at 1.1 s per write) the screen changes to
+   **"your links are in the list - open one"** and the monitor lists TWO links: the TurboWarp link
+   first, the mirror second.
 4. Select the FIRST link in the monitor, copy it, open it in another tab: TurboWarp loads project
    1452639247 with `cloud_host=wss://<token>.scratch-browser.roow.us` and the browser session
    starts (VPS log: `[claim] bridge minted a personal link`, then a session connect). The second
    link opens the same session idea through the hosted player page.
-5. Claim again while `MAX_SESSIONS` slots are busy: the screen flips to **"all sessions are busy -
-   try later"**; click the stage once — it claims again the moment a slot frees.
+5. Claim again while `MAX_SESSIONS` slots are busy: the screen flips to **"0/2 sessions free - try
+   again in ~30 s"** (the busy answer's counts) and the monitor says the same; click the stage once
+   — it claims again the moment a slot frees.
 
 Failure modes worth checking once: signed OUT → the screen never leaves "claiming..." (the hint
 line says to sign in); bridge stopped → same screen (the projects re-ask forever, and the bridge
 answers fresh nonces when it returns).
 
 **Plain-TurboWarp hand-test (the claim interface without Scratch):** open
-`turbowarp.org/1452639247` (NO `cloud_host` parameter), green-flag it — after ~6 s the claim screen
-takes over ("claiming a session for you..."), the bridge answers on TurboWarp's default cloud, and
-the `copy_link` monitor fills with the two links. This path needs NO Scratch sign-in at all, which
-is what makes it automatable end to end (it was verified live on 2026-12 with a headless player).
+`turbowarp.org/1452639247` (NO `cloud_host` parameter), green-flag it — the claim request is written
+at once (no more 6 s wait; the bridge answers on TurboWarp's default cloud) and within ~3 s the
+claim screen takes over with the `copy_link` monitor filled with the two links. This path needs NO
+Scratch sign-in at all, which is what makes it automatable end to end (it was verified live on
+2026-12 with a headless player).

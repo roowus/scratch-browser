@@ -282,7 +282,7 @@ test('busy: a full store answers the honest busy message, nothing minted', async
   const mint = async () => {
     void mintUrl;
     mints++;
-    return { ok: false, retryMs: 25_000 };
+    return { ok: false, retryMs: 25_000, free: 0, capacity: 1 };
   };
   const bridge = createBridge({ registry, queue, mint, crVar: '☁ cr' });
   const bridgeClient = createCloudClient({
@@ -296,8 +296,9 @@ test('busy: a full store answers the honest busy message, nothing minted', async
     await new Promise((r) => setTimeout(r, 500));
     assert.equal(mints, 1);
     assert.equal(visitor.answers.length, 1, 'exactly one busy answer');
-    assert.equal(visitor.answers[0], encode('busy,33333333'));
-    assert.deepEqual(parseAnswer(visitor.answers[0]), { kind: 'busy', nonce: '33333333' });
+    // The busy answer carries the counts the mint refusal sent: "0/1 sessions free" on the screen.
+    assert.equal(visitor.answers[0], encode('busy,33333333,0,1,'));
+    assert.deepEqual(parseAnswer(visitor.answers[0]), { kind: 'busy', nonce: '33333333', free: 0, capacity: 1 });
     assert.equal(store.stats().active, 1, 'no slot was consumed by the refused claim');
   } finally {
     bridgeClient.close();
@@ -305,6 +306,19 @@ test('busy: a full store answers the honest busy message, nothing minted', async
     await cloud.close();
     await close();
   }
+});
+
+test('busy without counts: a mint refusal with no free/capacity keeps the legacy 26-digit answer', async () => {
+  // An older server behind /bridge/mint sends { ok:false, retryMs } only; the bridge must not
+  // invent counts (the project falls back to the generic "all sessions are busy" wording).
+  const registry = createClaimRegistry({ ttlMs: 300_000 });
+  const written = [];
+  const queue = createWriteQueue({ minIntervalMs: 1, write: ([, value]) => new Promise((r) => { written.push(value); setTimeout(r, 2); }) });
+  const bridge = createBridge({ registry, queue, mint: async () => ({ ok: false, retryMs: 25_000 }) });
+  await bridge.claim('44444444', 'scratch');
+  assert.equal(written.length, 1);
+  assert.equal(written[0], encode('busy,44444444'));
+  assert.deepEqual(parseAnswer(written[0]), { kind: 'busy', nonce: '44444444', free: null, capacity: null });
 });
 
 test('nonce registry: entries expire so a visitor can claim again later', () => {
