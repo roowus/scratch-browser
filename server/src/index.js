@@ -31,7 +31,6 @@ import { BrowserSession, closeBrowser, heapMb } from './session.js';
 
 // Only imported (and only present at all) when AUDIO=1: the browser-audio side channel.
 let startAudioServer, attachAudioHub, audioCaptureMakeSession;
-let audioCaptureMakeSession;
 if (process.env.AUDIO === '1') ({ startAudioServer, attachAudioHub, audioCaptureMakeSession } = await import('./audio.js'));
 
 const port = Number(process.env.PORT ?? 9080);
