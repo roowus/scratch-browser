@@ -119,9 +119,9 @@ export function createWriteQueue({ write, minIntervalMs = 1100, now = Date.now }
 
 // --------------------------------------------------------------------------- answer builder
 /**
- * The full `cr` writes for one answered claim: the TurboWarp link (chunked) then the hosted
- * mirror link (chunked). `links` is what claimLinks() built; [0][1] is the mirror, [1][1] (when
- * present) the TurboWarp link.
+ * The full `cr` writes for one answered claim: the TurboWarp link (chunked) FIRST, then the hosted
+ * mirror link (chunked) -- the project fills its `copy_link` list in answer order, so the
+ * TurboWarp link is item 1 and the mirror item 2. `updates` is what claimLinks() built.
  */
 export function answersForClaim({ nonce, updates, cqVar = CQ_VAR_DEFAULT, crVar = CR_VAR_DEFAULT }) {
   if (!updates || updates.length === 0) throw new Error('bridge: no links to send');
@@ -129,10 +129,10 @@ export function answersForClaim({ nonce, updates, cqVar = CQ_VAR_DEFAULT, crVar 
   const turbo = updates.find(([name]) => name === '☁ l2')?.[1] ?? null;
   if (!mirror) throw new Error('bridge: claimLinks produced no ☁ link');
   const writes = [];
-  for (const value of chunkAnswer('mirror', nonce, mirror)) writes.push([crVar, value]);
   if (turbo) {
     for (const value of chunkAnswer('link', nonce, turbo)) writes.push([crVar, value]);
   }
+  for (const value of chunkAnswer('mirror', nonce, mirror)) writes.push([crVar, value]);
   void cqVar;
   return writes;
 }

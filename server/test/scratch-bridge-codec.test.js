@@ -50,6 +50,20 @@ test('encode refuses unknown characters instead of silently truncating', () => {
   assert.throws(() => decode('12ab'), /digit string/);
 });
 
+test('the constants pasted into scratch/browser/main.gs match this codec (drift guard)', () => {
+  // main.gs's cr_parse compares the first 10 digits of `cr` against these literals, and cq_send
+  // writes CLAIM_P + the per-digit encoding below. If the table changes, main.gs must change too.
+  assert.equal(CLAIM_PREFIX, '122110182283', 'encode("claim,")');
+  assert.equal(LINK_PREFIX, '2118232083', 'encode("link,")');
+  assert.equal(encode('mirro'), '2218272724', 'the head of encode("mirror,")');
+  assert.equal(BUSY_PREFIX, '1130283483', 'encode("busy,")');
+  // cq_send encodes a nonce digit d as the 2-digit code d+62: the digits sit at table index 52..61.
+  for (let d = 0; d <= 9; d++) {
+    assert.equal(SYMBOLS[52 + d], String(d), 'table order puts 0..9 after a..z, A..Z');
+    assert.equal(encode(String(d)), String(d + 62).padStart(2, '0'), `digit ${d} -> code ${d + 62}`);
+  }
+});
+
 test('nonces are exactly 8 digits, first one 1..9', () => {
   for (const ok of ['12345678', '99999999', '10000000']) assert.equal(isNonce(ok), true, ok);
   for (const bad of ['02345678', '1234567', '123456789', 'abcdefgh', '', '1234 678']) assert.equal(isNonce(bad), false, bad);
