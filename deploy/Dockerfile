@@ -53,8 +53,9 @@ USER node
 # Patchright (the patched Playwright driver session.js uses) downloads its own Chromium build.
 # Install it as the `node` user so the browser runs unprivileged. PLAYWRIGHT_BROWSERS_PATH pins
 # the cache outside $HOME on purpose: at runtime HOME is /tmp (below), and the browsers must not
-# move with it (or with a tmpfs shadowing /home/node under read_only).
-ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+# move with it. It stays under /home/node (not /), which also works on rootless docker builds
+# where the build user cannot write to the filesystem root.
+ENV PLAYWRIGHT_BROWSERS_PATH=/home/node/ms-playwright
 RUN cd server && npx patchright install chromium
 
 # HOME=/tmp: Chrome (160+, new headless) writes its own scratch (crashpad db, headless user-data
