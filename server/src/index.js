@@ -32,7 +32,7 @@ import { BrowserSession, closeBrowser, heapMb } from './session.js';
 // Only imported (and only present at all) when AUDIO=1: the browser-audio side channel.
 let startAudioServer;
 let audioCaptureMakeSession;
-if (process.env.AUDIO === '1') ({ startAudioServer, audioCaptureMakeSession } = await import('./audio.js'));
+if (process.env.AUDIO === '1') ({ startAudioServer, attachAudioHub, audioCaptureMakeSession } = await import('./audio.js'));
 
 const port = Number(process.env.PORT ?? 9080);
 const host = process.env.HOST ?? '127.0.0.1';
@@ -48,7 +48,7 @@ const playerFile = process.env.PLAYER_FILE ?? fileURLToPath(new URL('../../playe
 const benchFile = process.env.BENCH_FILE ?? fileURLToPath(new URL('../../player/bench.html', import.meta.url));
 // Optional browser-audio side channel (docs/audio-impl.md): OFF by default, AUDIO=1 to enable.
 const audioEnabled = process.env.AUDIO === '1';
-const audioPort = Number(process.env.AUDIO_PORT ?? port + 1);
+
 // The claim-a-slot gate (docs/claiming.md): OFF by default (local/SSH use, no tokens needed).
 // CLAIMS=1 turns the server into the public website: /claim hands out personal /play/<token>
 // links and only tokened connections get a session.
@@ -65,7 +65,10 @@ if (claimStore && claimStore.capacity === 0) console.log('WARNING: CLAIM_RESERVE
 let active = 0;
 // AUDIO=1: capture each session's page audio and serve it on its own port (server/src/audio.js,
 // docs/audio-impl.md). The default path below is untouched when AUDIO is not 1.
-const audio = audioEnabled ? await startAudioServer({ port: audioPort, host }) : null;
+// The audio side channel shares the MAIN port at the /audio path (no second port to expose/serve); the standalone
+// startAudioServer({port}) mode stays for tests.
+const audio = audioEnabled ? attachAudioHub(server.httpServer) : null;
+if (audio) console.log(`  audio side channel: ws(s)://<host>:${port}/audio`);
 const server = await startCloudServer({
   port,
   host,

@@ -260,10 +260,17 @@ export function startCloudServer({
         }
       }
     });
+    // noServer + manual upgrade routing: other WebSocket services may share this port (the audio side channel at /audio);
+    // everything else (the player's cloud connection) is the cloud protocol.
     const wss = new WebSocketServer({
-      server: httpServer,
+      noServer: true,
       maxPayload: 1 << 20, // client->server messages are tiny (input events)
       perMessageDeflate: deflateOptions(perMessageDeflate), // off by default: can cause memory fragmentation on Linux (see cloud-server README)
+    });
+    httpServer.on('upgrade', (req, socket, head) => {
+      const path = (req.url ?? '/').split('?')[0];
+      if (path === '/audio') return; // an audio-route listener (attachAudioHub) handles it; none registered: the socket dies below
+      wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
     });
     httpServer.once('error', reject);
     httpServer.once('listening', () => {

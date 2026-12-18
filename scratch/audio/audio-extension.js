@@ -232,8 +232,7 @@
         const u = new URL(window.location.href);
         if (u.protocol === 'file:') return 'ws://127.0.0.1:9081/audio'; // a file:// player cannot derive a host
         u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
-        u.port = String((Number(u.port) || (u.protocol === 'wss:' ? 443 : 80)) + 1);
-        u.pathname = '/audio';
+        u.pathname = '/audio';   // SAME port as the server (the /audio path is routed on the main port)
         u.search = '';
         return u.toString();
       } catch {

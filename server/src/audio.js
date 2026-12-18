@@ -202,6 +202,26 @@ export class AudioHub extends EventEmitter {
  * Start the audio side server (separate port, so cloud.js stays untouched).
  * Resolves to { port, hub, close() }.
  */
+/** Attach the audio hub to an EXISTING http server at the /audio path (the preferred mode: no second port to juggle;
+ *  the extension just connects to its own origin + /audio). Returns a detach() that removes the upgrade listener. */
+export function attachAudioHub(httpServer, { hub = new AudioHub() } = {}) {
+  const wss = new WebSocketServer({ noServer: true, maxPayload: DEFAULTS.maxFrameBytes });
+  const route = (req, socket, head) => {
+    const path = (req.url ?? '/').split('?')[0];
+    if (path !== '/audio') return false;
+    wss.handleUpgrade(req, socket, head, (ws) => hub.addConsumer(req.url, ws));
+    return true;
+  };
+  httpServer.on('upgrade', (req, socket, head) => {
+    try {
+      if (!route(req, socket, head)) socket.destroy();
+    } catch {
+      socket.destroy();
+    }
+  });
+  return { wss, hub, detach: () => httpServer.off('upgrade', route) };
+}
+
 export function startAudioServer({ port = 9081, host = '127.0.0.1', hub = new AudioHub() } = {}) {
   return new Promise((resolve, reject) => {
     const httpServer = http.createServer((req, res) => {
