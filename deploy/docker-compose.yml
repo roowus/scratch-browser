@@ -22,6 +22,9 @@ x-app-env: &app-env
   START_URL: "${START_URL:-https://example.com}"
   # NEVER set ALLOW_PRIVATE=1 here: policy.js blocks loopback/LAN/metadata URLs, and this container's
   # network namespace is the second layer that makes that promise real (see docs/hosting.md).
+  # With the claim bridge deployed (deploy/README.md "The Scratch-cloud claim bridge") this MUST be
+  # the same secret the bridge gets; empty = the /bridge/mint endpoint answers 404 (bridge off).
+  BRIDGE_SECRET: "${BRIDGE_SECRET:-}"
 
 services:
   app:
@@ -75,6 +78,48 @@ services:
   #     VPN_TYPE: wireguard
   #     # ... your WireGuard keys (see gluetun wiki)
   #   restart: unless-stopped
+
+  # The Scratch-cloud claim bridge (docs/scratch-bridge.md): lets visitors ON scratch.mit.edu claim
+  # a session through the project's own cloud variables. Opt-in via the compose profile so a plain
+  # `docker compose up -d` never starts or restarts it:
+  #
+  #   docker compose --profile bridge up -d bridge
+  #
+  # Credentials come from .env at deploy time (NEVER committed): SCRATCH_SESSION (a signed-in
+  # scratch.mit.edu cookie line from the operator's account) + SCRATCH_USERNAME (the account the
+  # session belongs to — the clouddata handshake names it), or SCRATCH_USERNAME + SCRATCH_PASSWORD
+  # for one startup login (a CAPTCHA wall is reported, never bypassed). It mints through the app's
+  # claim store over the internal network only — no published ports, no Chromium: it only needs
+  # OUTBOUND access to clouddata.scratch.mit.edu.
+  bridge:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: scratch-browser
+    restart: unless-stopped
+    command: ["node", "server/src/scratch-bridge.js"]
+    profiles: ["bridge"]
+    user: "1000:1000"
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 256m
+    cpus: "0.25"
+    read_only: true
+    environment:
+      BRIDGE_URL: http://app:9080
+      BRIDGE_SECRET: "${BRIDGE_SECRET:?set BRIDGE_SECRET in .env (the app needs the same value)}"
+      SCRATCH_SESSION: "${SCRATCH_SESSION:-}"
+      SCRATCH_USERNAME: "${SCRATCH_USERNAME:-}"
+      SCRATCH_PASSWORD: "${SCRATCH_PASSWORD:-}"
+      SCRATCH_PROJECT_ID: "${SCRATCH_PROJECT_ID:-1452639247}"
+      WILDCARD_BASE: "${WILDCARD_BASE:-scratch-browser.roow.us}"
+      PUBLIC_URL: "${PUBLIC_URL:-}"
+      TURBOWARP_PROJECT_ID: "${TURBOWARP_PROJECT_ID:-1452639247}"
+      BRIDGE_CLAIM_TTL_MINUTES: "${BRIDGE_CLAIM_TTL_MINUTES:-30}"
+    networks:
+      - internal
 
   caddy:
     image: caddy:2-alpine

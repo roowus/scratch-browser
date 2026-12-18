@@ -3,7 +3,9 @@
 The server hosts private headless-Chromium sessions, one per connection. For a PUBLIC deployment
 the question is not "who has the password" (see the two postures below) but "who gets one of the
 few slots". The claim gate answers both: a small web page hands out temporary, personal links, and
-the WebSocket server admits only connections that carry one.
+the WebSocket server admits only connections that carry one. (There is a fourth door for visitors
+who never leave scratch.mit.edu — the Scratch-cloud claim bridge, [docs/scratch-bridge.md](scratch-bridge.md),
+which relays the handshake through Scratch's own cloud variables.)
 
 ## The flow
 
@@ -163,6 +165,7 @@ finally gets admitted answers it and the user sees the link appear.
 | `AUTO_CLAIM_TTL_MIN` | `30`    | With `CLAIMS=1`: minutes an AUTO-MINTED token lives (the anti-hogging window). `0` = auto-claim off (tokenless connections are refused as before). |
 | `TURBOWARP_PROJECT_ID` | `1452639247` | The project in the TurboWarp share links (`turbowarp.org/<id>?cloud_host=wss://<token>.<WILDCARD_BASE>`) sent with every minted claim. |
 | `PUBLIC_URL`         | unset   | With `CLAIMS=1`: scheme + host for the mirror links minted by the auto-claim and the `c` event (e.g. `https://browser.example.com`). Default: the connection's Host header (`http://`, or `https://` behind a proxy that sends `x-forwarded-proto`). |
+| `BRIDGE_SECRET`      | unset   | With `CLAIMS=1`: when set, `POST /bridge/mint` with that secret (the Scratch-cloud claim bridge, [docs/scratch-bridge.md](scratch-bridge.md)) mints from this store — same capacity, a shorter per-mint TTL. Unset or wrong: the endpoint is 404. |
 | `MAX_SESSIONS`       | `4`     | Total sessions; size the container for it (docs/hosting.md).   |
 
 State is in memory only — a restart forgets every token, which is fine: links are ephemeral by

@@ -26,6 +26,8 @@
 //        shared file -- read the privacy trade-off in server/src/abuse.js and docs/hosting.md before enabling),
 //        PUBLIC_URL (optional; with CLAIMS=1 the scheme+host for the personal links the `c` event mints from inside
 //        a connected project, e.g. https://browser.example.com -- default: the connection's Host header),
+//        BRIDGE_SECRET (optional; with CLAIMS=1, POST /bridge/mint with the same secret lets the Scratch-cloud
+//        claim bridge mint from THIS claim store (docs/scratch-bridge.md); unset or wrong -> the endpoint is 404),
 //        HEAP_MB (default 1536, 0 = off): the per-page JS heap budget in MB. The page's V8 cap is 1.25x this; the watchdog
 //        closes the session gracefully when the heap passes it. Raise for media (YouTube grows past 768 MB in a long watch),
 //        size MAX_SESSIONS to the container: ~MAX_SESSIONS x (1.25 x HEAP_MB + ~0.7 GB), see server/src/session.js heapMb()),

@@ -99,3 +99,45 @@ endpoint, not you. Latency +~10–40 ms.
 - **Updating**: rebuild the player pages (step 1), then `docker compose up -d --build`.
 - **Backups**: none needed; nothing persists by design (fresh browser context per session,
   `restart: unless-stopped` is the only state, plus Caddy's certs in the `caddy_data` volume).
+
+## Optional: the Scratch-cloud claim bridge (`--profile bridge`)
+
+Lets visitors **on scratch.mit.edu** claim a session through the project's own cloud variables:
+the project writes a claim request to `☁ cq`, this bridge (signed in with YOUR Scratch account)
+mints through the app's claim store and answers on `☁ cr`, and the visitor's links show up in the
+project's `copy_link` list monitor. The design, the protocol and the trust model are in
+[`docs/scratch-bridge.md`](../docs/scratch-bridge.md); this is the procedure.
+
+```sh
+cd ~/scratch-browser/deploy
+# 1. a shared secret — the app and the bridge must agree:
+printf 'BRIDGE_SECRET=%s\n' "$(openssl rand -hex 32)" >> .env
+# 2. your Scratch account. Preferred: paste the session cookie of a signed-in browser
+#    (DevTools -> Application -> Cookies -> scratchsessionsid), plus the account name:
+printf 'SCRATCH_USERNAME=%s\n' '-Myths-' >> .env
+printf 'SCRATCH_SESSION=%s\n' 'scratchsessionsid=<value>' >> .env
+#    (alternative: SCRATCH_USERNAME + SCRATCH_PASSWORD — one login at startup; a CAPTCHA wall is
+#     reported, never bypassed. The account must be a Scratcher.)
+# 3. up — the profile keeps a plain `docker compose up -d` from ever touching it:
+docker compose up -d app
+docker compose --profile bridge up -d bridge
+docker compose logs bridge        # "scratch-bridge up: listening on ☁ cq ..."
+```
+
+Notes:
+
+- The **app** needs the same `BRIDGE_SECRET` (it gates `POST /bridge/mint`, the bridge's mint
+  path into the claim store); a `.env` without `BRIDGE_SECRET` leaves the endpoint answering 404
+  and changes nothing else.
+- The bridge talks to `clouddata.scratch.mit.edu` (outbound) and to the app over the internal
+  network; it has **no published ports** and no Chromium.
+- Scratch paces cloud writes: the bridge answers with ≥ 1.1 s between writes, so a full answer
+  takes a few seconds — visible as sequential `wrote ☁ cr = ...` log lines.
+- **The session cookie expires** (Scratch sessions last weeks/months, not forever). When the log
+  shows the clouddata closing every handshake, re-paste a fresh `SCRATCH_SESSION` and
+  `docker compose --profile bridge up -d bridge` again. That account is also the one visitors'
+  writes are attributed against — use the project owner's account (`-Myths-`).
+- The uploaded project must be the build WITH the `cq`/`cr` cloud variables (this repo's
+  `scratch/browser`, 10/10 cloud vars); the bridge itself works even against the OLD upload (it
+  just writes `cr` into the void and no project reads it).
+- Hand-test: docs/scratch-bridge.md, the 5-step recipe at the bottom.
