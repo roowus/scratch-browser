@@ -9,7 +9,12 @@ costumes "blank.svg";
 #                         (docs/claiming.md "Claim from within the project"). The project copies it into
 #                         `my_link` and shows it on the fallback screen; cloud values survive reconnects
 #                         and green flags, so the link keeps showing until a fresh claim replaces it.
-# Scratch allows 10 cloud variables per project; this is 8 (the ring can grow to 6 slots).
+#   cq, cr              : the Scratch-cloud claim bridge (docs/scratch-bridge.md), used ONLY on
+#                         scratch.mit.edu: cq carries the visitor's encoded claim request to the bridge,
+#                         cr carries the bridge's encoded answer (the two links) back. Encoded digit
+#                         pairs only -- Scratch's cloud strips letters, and every cloud message here is
+#                         digits by construction (server/src/scratch-bridge-codec.js is the contract).
+# Scratch allows 10 cloud variables per project; this is 10 -- the ring CANNOT grow beyond 3 slots.
 cloud f0;
 cloud f1;
 cloud f2;
@@ -18,6 +23,8 @@ cloud ev;
 cloud evk;
 cloud st;
 cloud link;
+cloud cq;
+cloud cr;
 
 # "when stage clicked" is event driven, so very short clicks are never missed (polling mouse_down() can miss them). It handles the
 # chrome bar buttons and is the fallback for page clicks the render loop's mouse poll missed; drags are polled (docs/project-ui.md).

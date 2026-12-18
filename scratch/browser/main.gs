@@ -199,6 +199,35 @@ var demo_i = 0;             # the frame being shown (1-based index into demo_fra
 var demo_go = 0;             # set by the click hat / the space key: advance the tour
 var demo_st = "";           # the fake page's URL shown in the field (the cloud variable `st` is never written)
 
+# ---- Scratch-cloud claim bridge (docs/scratch-bridge.md) ---------------------------------------------
+# On scratch.mit.edu (tw_ok == 0) the cloud variables reach Scratch's own clouddata only -- and
+# through it, the BRIDGE running on the server's VPS under the operator's Scratch account. The
+# project writes ONE encoded claim request to `cq` and polls `cr` for the answer; the links that
+# come back land in the `copy_link` list monitor (selectable DOM text on scratch.mit.edu too).
+# Everything crossing the cloud is DIGITS ONLY: every symbol of a message is a 2-digit code
+# (server/src/scratch-bridge-codec.js is the contract; the constants below are encode("...") of
+# the message keywords, generated from that table). Scratch's 10-cloud-variable cap: this uses
+# the last two slots (stage.gs), so the ring must stay at RING_K = 3.
+list symtab = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "/", "?", ":", "=", "&", "-", "%", "_", "+", "~", ","];
+var cq_state = 0;           # 0 fresh attempt, 1 waiting for the bridge, 2 links shown, 3 busy
+var cq_nonce = 0;           # the 8-digit nonce of the current attempt (10000000..99999999)
+var cq_cnt = 0;             # nonce entropy: bumped on every retry so a new attempt differs
+var cq_t = 0;               # timer() of the last cq write (the project re-asks every ~3 s)
+var cq_n = 0;               # cq writes in the current attempt; > 10 regenerates the nonce
+var cq_seen = "";           # the raw `cr` value already handled (the poll reads changes)
+var cq_echo = 0;            # (read of `cq` so goboscript keeps the cloud variable)
+var cr_kw = "";             # parsed answer keyword: "link" / "mirror" / "busy"
+var cr_nonce = "";          # parsed answer nonce
+var cr_part = 0;            # parsed part / total of the answer's chunking
+var cr_total = 0;
+var cr_pay = "";            # decoded payload of the chunk being handled
+var cr_kind = "";           # the answer kind currently being collected ("link" / "mirror")
+var cr_first_done = 0;      # 0 while the copy_link stub ("claiming...") has not been replaced yet
+list cr_chunks;             # the collected chunks of the answer kind being assembled
+var dec_src = "";           # the digit string dec_pairs reads (cr, or a joined payload)
+var dec_out = "";           # dec_pairs result
+var scr_join = "";          # assembled payload digits before the final decode
+
 # ----------------------------------------------- events ------------------------------------------------
 proc push_event item, is_ack {
     if tw_ok == 1 {
@@ -524,38 +553,23 @@ proc draw_chrome {
     ld_t = 0;               # a loading bar in progress is drawn again right away
 }
 
-# Two different problems used to share one screen, which made "it tells me to go to TurboWarp" impossible to diagnose.
-#   twok == 0 : not running in TurboWarp (e.g. on scratch.mit.edu) -> tell the user to open it there.
-#               That screen is read on Scratch's own 480x360 stage (see the branch below), so it is all sz 2.
-#   twok == 1 : running in TurboWarp but no frame arrived. This screen is COMMON at launch (sessions are limited, the
-#               server may be restarting), so it speaks to a normal user: what happened, that it retries by itself, and
-#               what to do if it does not clear. The server's own status line ("server full (4/4 sessions in use)",
-#               "loading 40% ...") is shown live at the bottom -- it is the one thing that tells busy and broken apart.
-proc show_fallback twok {
+# The TurboWarp fallback screen: running in TurboWarp but no frame arrived. This screen is COMMON at
+# launch (sessions are limited, the server may be restarting), so it speaks to a normal user: what
+# happened, that it retries by itself, and what to do if it does not clear. The server's own status
+# line ("server full (4/4 sessions in use)", "loading 40% ...") is shown live at the bottom -- it is
+# the one thing that tells busy and broken apart. (The scratch.mit.edu counterpart is the LIVE claim
+# screen, draw_scratch_screen -- docs/scratch-bridge.md; the old static "run it on TurboWarp" screen
+# it replaced made no sense once the bridge hands out session links through Scratch's own cloud.)
+proc show_fallback {
     fallback = 1;
     erase_all;
     fill -60, 0, STAGE_W + 120, STAGE_H, C_FALLBACK;
-    if $twok == 0 {
-        # sz 1 body text (the user report: the all-sz-2 screen is way too large); only the title is sz 2.
-        # The link is NOT pen-drawn: it goes into the `copy_link` LIST, whose MONITOR (added to the sb3 by
-        # the bake, visible, bottom of the stage) is a DOM element -- the ONE place on the stage a visitor
-        # can select and copy the link with the mouse (pen text is stamped pixels, not selectable).
-        text_center 200, "Run the browser on TurboWarp", 2;
-        text_center 270, "On Scratch, cloud variables can't reach", 1;
-        text_center 305, "a browser server, so the real thing only", 1;
-        text_center 340, "runs on TurboWarp:", 1;
-        text_center 380, "On a hosted server, claim a session at", 1;
-        text_center 415, "its /claim page, then open your link.", 1;
-        delete copy_link;
-        add tw_link to copy_link;       # shows in the visible `copy_link` list monitor (bottom-left)
-    } else {
-        text_center 210, "Connecting to the browser server...", 2;
-        text_center 290, "This usually takes less than a minute.", 1;
-        text_center 325, "Still here? All the sessions are probably busy right now --", 1;
-        text_center 360, "wait a couple of minutes and reload the page.", 1;
-        fb_st = "";
-        draw_fb_status;
-    }
+    text_center 210, "Connecting to the browser server...", 2;
+    text_center 290, "This usually takes less than a minute.", 1;
+    text_center 325, "Still here? All the sessions are probably busy right now --", 1;
+    text_center 360, "wait a couple of minutes and reload the page.", 1;
+    fb_st = "";
+    draw_fb_status;
 }
 
 # The live status line at the bottom of the fallback screen: the server's own words (☁ st) -- "server full (4/4
@@ -652,6 +666,190 @@ proc demo_run {
 on "demo" {
     if tw_ok == 1 {
         demo_run;
+    }
+}
+
+# ----------------------------- scratch.mit.edu claim screen (docs/scratch-bridge.md) ------------------
+# The old "Run the browser on TurboWarp" static screen is REPLACED by a live claim: the project
+# asks the bridge through Scratch's own cloud variables and shows the two personal links in the
+# `copy_link` list monitor (the ONE selectable-text place on the Scratch player). The screen is
+# drawn with the same pen + font machinery as everything else; the monitor carries the links.
+
+proc draw_scratch_screen {
+    erase_all;
+    fill -60, 0, STAGE_W + 120, STAGE_H, C_FALLBACK;
+    text_center 150, "Get a browser session", 2;
+    if cq_state == 1 {
+        text_center 250, "claiming a session for you...", 1;
+        text_center 300, "your links will appear in the list below.", 1;
+        text_center 340, "nothing happening? make sure you are signed in to scratch.", 1;
+    } elif cq_state == 2 {
+        text_center 250, "your links are in the list - open one", 2;
+        text_center 310, "the first opens the browser on turbowarp;", 1;
+        text_center 335, "the second is the same session in the browser window.", 1;
+    } elif cq_state == 3 {
+        text_center 250, "all sessions are busy - try later", 2;
+        text_center 310, "reload the page (or click) to try again.", 1;
+    } else {
+        text_center 250, "claiming a session for you...", 1;
+    }
+    # The bridge may be offline entirely: the old advice still holds (never selectable, but honest).
+    text 12, 690, "no bridge? the real thing also runs at " & tw_link, 1, 118, 0;
+}
+
+# Every symbol is a 2-digit code (10..83) into symtab. dec_pairs decodes digits [from..to] of
+# dec_src into dec_out; an out-of-table code contributes nothing (the bridge never sends one).
+proc dec_pairs a, b {
+    dec_out = "";
+    local i = $a;
+    repeat ($b - $a + 1) / 2 {
+        local code = dec_src[i] * 10 + dec_src[i + 1];
+        if code >= 10 and code <= 83 {
+            dec_out &= symtab[code - 9];
+        }
+        i += 2;
+    }
+}
+
+# Encode the 8-digit nonce into digit pairs (a digit d is code d + 62: the digits sit at table
+# index 52..61, after a..z and A..Z) and write the claim request: encode("claim," + nonce). The
+# only cloud write the project makes in scratch mode, paced to ~1 per 3 s by the claim loop.
+proc cq_send {
+    local out = "122110182283";        # encode("claim,") (scratch-bridge-codec.js)
+    local i = 1;
+    repeat 8 {
+        local code = cq_nonce[i] + 62;
+        out &= floor(code / 10) & code - floor(code / 10) * 10;
+        i++;
+    }
+    cq = out;
+    cq_echo = cq;                      # the read keeps goboscript from dropping `cq`
+}
+
+# A fresh attempt: new nonce (timer-based + a bump counter, 8 digits, no zero lead), the monitor
+# reset, and the current `cr` marked seen so a stale answer from another visitor is ignored.
+proc cq_restart {
+    cq_cnt++;
+    cq_nonce = (floor(timer() * 1000) + cq_cnt * 7919) % 90000000 + 10000000;
+    cr_kind = "";
+    cr_first_done = 0;
+    delete cr_chunks;
+    cq_seen = cr;
+    cq_n = 0;
+    cq_t = 0;
+    cq_state = 1;
+    delete copy_link;
+    add "claiming a session..." to copy_link;   # the monitor shows the list is alive
+    draw_scratch_screen;
+    cq_send;
+}
+
+# One parsed `cr` message (cr_kw / cr_nonce / cr_part / cr_total / cr_pay set by the poll).
+proc cr_handle {
+    if cr_nonce == cq_nonce and cq_state == 1 {
+        if cr_kw == "busy" {
+            cq_state = 3;
+            draw_scratch_screen;
+        } else {
+            # Each answer kind collects separately: a new kind (link -> mirror) starts a fresh list.
+            if cr_kw != cr_kind {
+                cr_kind = cr_kw;
+                delete cr_chunks;
+            }
+            # Chunks of one kind arrive in order (the bridge paces every write), so collecting is
+            # a plain append; complete when the count matches the answer's declared total. Each
+            # chunk arrives DECODED (cr_pay), so completing is a plain text join -- no second decode.
+            add cr_pay to cr_chunks;
+            if length cr_chunks == cr_total {
+                scr_join = "";
+                local i = 1;
+                repeat cr_total {
+                    scr_join &= cr_chunks[i];
+                    i++;
+                }
+                if cr_first_done == 0 {
+                    delete copy_link;  # the first completed kind REPLACES the "claiming..." stub
+                    cr_first_done = 1;
+                }
+                add scr_join to copy_link;
+                # Both kinds done? The bridge writes the TurboWarp link FIRST, then the mirror, so
+                # the screen shows success only when BOTH links are in the list.
+                if length copy_link == 2 {
+                    cq_state = 2;
+                    draw_scratch_screen;
+                }
+            }
+        }
+    }
+}
+
+# Parse the raw `cr` value positionally (docs/scratch-bridge.md "Message framing"): the first 10
+# digits identify the keyword ("link," / "busy," / the "mirro" head of "mirror,"), then the fixed
+# offsets per kind, then the payload digits to the end.
+proc cr_parse {
+    local head = cr[1] & cr[2] & cr[3] & cr[4] & cr[5] & cr[6] & cr[7] & cr[8] & cr[9] & cr[10];
+    cr_kw = "";
+    cr_nonce = "";
+    cr_part = 0;
+    cr_total = 0;
+    cr_pay = "";
+    dec_src = cr;
+    if head == "2118232083" and length cr >= 37 {           # encode("link,")
+        dec_pairs 11, 26;
+        cr_nonce = dec_out;
+        dec_pairs 29, 30;
+        cr_part = dec_out + 0;
+        dec_pairs 33, 34;
+        cr_total = dec_out + 0;
+        cr_kw = "link";
+        dec_src = cr;
+        dec_pairs 37, length cr;
+        cr_pay = dec_out;
+    } elif head == "1130283483" and length cr == 26 {       # encode("busy,")
+        dec_pairs 11, 26;
+        cr_nonce = dec_out;
+        cr_kw = "busy";
+    } elif head == "2218272724" and length cr >= 41 {       # encode("mirro") - head of "mirror,"
+        dec_pairs 15, 30;
+        cr_nonce = dec_out;
+        dec_pairs 33, 34;
+        cr_part = dec_out + 0;
+        dec_pairs 37, 38;
+        cr_total = dec_out + 0;
+        cr_kw = "mirror";
+        dec_src = cr;
+        dec_pairs 41, length cr;
+        cr_pay = dec_out;
+    }
+    if cr_kw != "" {
+        cr_handle;
+    }
+}
+
+# The claim loop's per-pass step (runs ONLY on scratch.mit.edu; see the second onflag thread).
+proc scratch_claim {
+    if cq_state == 0 {
+        cq_restart;                        # fresh page load
+    } elif cq_state == 3 {
+        if mouse_down() {
+            cq_state = 0;                  # a click on the busy screen retries
+        }
+    }
+    cq_echo = cq;                          # the read keeps goboscript from dropping `cq`
+    if cq_state == 1 {
+        if not (cr == cq_seen) {
+            cq_seen = cr;
+            cr_parse;                      # -> cr_handle on a well-formed message
+        }
+        if timer() - cq_t > 3 {
+            cq_t = timer();
+            cq_n++;
+            if cq_n > 10 {
+                cq_restart;                # ~30 s without an answer: escape a stuck nonce
+            } else {
+                cq_send;
+            }
+        }
     }
 }
 
@@ -824,9 +1022,13 @@ onflag {
     last = seq;                     # ignore a frame left over from an earlier run; the server answers our hello
     reset_timer;
     if tw_ok == 0 {
-        # scratch.mit.edu: the cloud cannot reach a server, so browsing is impossible here. Say so and tell the
-        # user exactly where the real thing runs (the user asked for explicit instructions over a demo tour).
-        show_fallback 0;
+        # scratch.mit.edu: browsing through a companion server is impossible here, but the claim
+        # BRIDGE is reachable through Scratch's own cloud variables: draw the claim screen now and
+        # let the claim thread (docs/scratch-bridge.md) run the handshake. cq_state = 0 makes the
+        # claim thread's very first pass send the request.
+        cq_state = 0;
+        fallback = 1;
+        draw_scratch_screen;
     }
     send_hello;
     forever {
@@ -919,7 +1121,7 @@ onflag {
             }
             if tw_ok == 0 or timer() > FALLBACK_SECS {
                 if fallback == 0 {
-                    show_fallback tw_ok;
+                    show_fallback;      # TurboWarp only: on Scratch the claim screen owns the stage
                 }
             }
         }
@@ -1480,6 +1682,20 @@ onflag {
             }
             ask_req = 0;
         }
+    }
+}
+
+# --------------------------------- thread D: the Scratch-cloud claim loop --------------------------------
+# scratch.mit.edu only (docs/scratch-bridge.md): writes the encoded claim request to `cq`, polls
+# `cr` for the bridge's answer, fills the copy_link monitor. In TurboWarp (tw_ok == 1) this thread
+# is inert -- the server answers claims on its own cloud connection there. The claim loop's writes
+# and the poll are its OWN thread so a slow frame draw can never delay the handshake.
+onflag {
+    forever {
+        if tw_ok == 0 {
+            scratch_claim;
+        }
+        wait 0.1;
     }
 }
 
