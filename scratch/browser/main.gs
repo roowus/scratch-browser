@@ -522,6 +522,7 @@ proc draw_chrome {
 
 # Two different problems used to share one screen, which made "it tells me to go to TurboWarp" impossible to diagnose.
 #   twok == 0 : not running in TurboWarp (e.g. on scratch.mit.edu) -> tell the user to open it there.
+#               That screen is read on Scratch's own 480x360 stage (see the branch below), so it is all sz 2.
 #   twok == 1 : running in TurboWarp but no frame arrived. This screen is COMMON at launch (sessions are limited, the
 #               server may be restarting), so it speaks to a normal user: what happened, that it retries by itself, and
 #               what to do if it does not clear. The server's own status line ("server full (4/4 sessions in use)",
@@ -531,13 +532,24 @@ proc show_fallback twok {
     erase_all;
     fill -60, 0, STAGE_W + 120, STAGE_H, C_FALLBACK;
     if $twok == 0 {
-        text_center 170, "Run the browser on TurboWarp", 2;
-        text_center 240, "Scratch can't reach the browser server, so the", 1;
-        text_center 275, "real thing only runs on TurboWarp:", 1;
-        text_center 320, tw_link, 2;
-        text_center 390, "On a hosted server, first claim a session at its", 1;
-        text_center 425, "/claim page, then open your personal link.", 1;
-        text_center 490, "Everything works there - pages, typing, sound.", 1;
+        # ALL sz 2 (measured, see the study): on scratch.mit.edu the stage is 480x360 and this 960-space
+        # layout is shown through its centred middle (stage x -240..240 = UI 240..720, stage y -180..180 =
+        # UI 164..556), so every line must be <= 29 chars (29 * 16 = 464) to stay inside it. sz 1 text is
+        # only 8x16 stage px there -- the user report: hard to read. Screenshot study of the candidates
+        # (as-is / all sz 1 / half-scaled text proc / all sz 2) picked sz 2 clearly: bigger and crisp;
+        # the half-scaled vector glyphs rendered grey mush after the 2x pen-layer downsample.
+        text_center 188, "Run the browser on TurboWarp", 2;
+        text_center 244, "On Scratch, cloud variables", 2;
+        text_center 292, "can't reach a browser server.", 2;
+        text_center 356, "On a hosted server, claim a", 2;
+        text_center 404, "session at its /claim page,", 2;
+        text_center 452, "then open your personal link:", 2;
+        # The link on its own line at the BOTTOM (UI y 492..536: the pill's bottom row 536 is stage y -176,
+        # inside Scratch's -180 edge; y >= 540 would be cut off). White on the dark pill = the URL-field
+        # look, so it reads as the one thing to copy. lit = 1: the glyphs are black, brightness +100
+        # turns the stamp white.
+        fill 272, 492, 416, 44, C_ACTIVE;
+        text (STAGE_W - length tw_link * 8 * 2) / 2, 498, tw_link, 2, 200, 1;
     } else {
         text_center 210, "Connecting to the browser server...", 2;
         text_center 290, "This usually takes less than a minute.", 1;
