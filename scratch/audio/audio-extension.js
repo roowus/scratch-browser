@@ -316,6 +316,13 @@
         this.header = frame.chunk;
         return;
       }
+      // A resent header (the hub replays it to late joiners) may arrive without the h flag: sniff the EBML magic
+      // (every webm file and header cluster starts 1A 45 DF A3; media chunks start with cluster/block elements) and
+      // store it instead of "decoding" it, which only counts a failure.
+      if (frame.chunk[0] === 0x1a && frame.chunk[1] === 0x45 && frame.chunk[2] === 0xdf && frame.chunk[3] === 0xa3) {
+        this.header = frame.chunk;
+        return;
+      }
       if (frame.header || this.header === null) this.header = frame.chunk;
       if (this.lastChunkAt && Date.now() - frame.t > 800) this.dropped++; // stale on arrival
       this.lastChunkAt = Date.now();

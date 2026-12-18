@@ -487,7 +487,6 @@ export class LiveSession {
    * ack cannot wedge the session.
    */
   #resync() {
-    if (process.env.DEBUG_RESYNC) console.log('[resync] forceFull, inFlight =', this.inFlight);
     this.forceFull = true;
     this.#dropQueue();
     this.#clearSettle();
@@ -512,7 +511,6 @@ export class LiveSession {
   // ------------------------------------------------------------------ downstream frames
 
   #pump() {
-    if (process.env.DEBUG_RESYNC) console.log('[pump] closed', this.closed, 'started', this.started, 'needCapture', this.needCapture, 'capturing', this.capturing, 'drainFirst', this.drainFirst, 'hasRoom', this.#hasRoom(), 'queue', this.queue.length);
     // 1. write what is waiting, as far as the window allows (the window opens with every ack)
     while (this.queue.length && this.#hasRoom()) this.#sendNext(this.queue.shift(), true);
     if (this.queue.length) return; // window full: nothing newer may be captured until this has gone out (no backlog)

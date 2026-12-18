@@ -404,22 +404,12 @@ export const CAPTURE_SCRIPT = String.raw`
 export async function attachAudioCapture({ session, sessionId, hub, log = () => {} }) {
   const page = session.page;
   if (!page) throw new Error('session has no page (call after start())');
-  const context = page.context();
   hub.addSource(sessionId); // replaces any earlier capture for this session id (a relaunched browser)
-  await context.exposeBinding('sbAudioChunk', (_source, seq, ts, b64, isFirst) => {
-    const src = hub.source(sessionId);
-    if (!src) return;
-    try {
-      src.push(seq, ts, Buffer.from(b64, 'base64'), isFirst);
-    } catch (e) {
-      log('audio chunk error', e?.message);
-    }
-  });
-  await context.addInitScript(CAPTURE_SCRIPT);
-  // The stealth driver (patchright) strips ALL init scripts and bindings (session.js's own counter
-  // included), so the Node side re-runs the capture script through page.evaluate every 250 ms; it
-  // is idempotent, and the same evaluate DRAINS the page's outbox (the only working transport
-  // under stealth). An evaluate that races with a navigation just throws and is retried next tick.
+  // NOTE: exposeBinding/addInitScript are NOT used here — under the stealth driver (patchright) they HANG (the calls
+  // never resolve), which used to hang the whole session start: zero frames, "waiting for the browser server" forever.
+  // The stealth driver also strips injected scripts anyway. The Node-side poller below is the ONLY transport: it
+  // re-installs the idempotent capture script through page.evaluate every 250 ms and DRAINS the page's outbox in the
+  // same call. An evaluate that races with a navigation just throws and is retried next tick.
   const tapTimer = setInterval(() => {
     void (async () => {
       const taken = await page.evaluate(
