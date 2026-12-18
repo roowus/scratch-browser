@@ -32,6 +32,23 @@ async function reconcileReferences(sb3) {
   const proj = new Function(`return (${await entry.async('string')})`)();
   const stage = proj.targets.find((t) => t.isStage);
   let added = 0;
+  // goboscript omits a variable's default value when its initialiser is the empty string (`var x = "";`
+  // emits ["x"] where the schema wants [name, value]). The client tolerates the short form, but
+  // scratch-parser rejects it and the projects API answers a save with 500. Normalize: every variable
+  // is [name, value] (value defaults to "" -- the only case goboscript drops -- and the isCloud flag,
+  // if present, is preserved), every list [name, items].
+  for (const t of proj.targets) {
+    for (const [vid, v] of Object.entries(t.variables ?? {})) {
+      if (Array.isArray(v) && v.length >= 2) continue;
+      const name = Array.isArray(v) ? v[0] : vid;
+      const cloud = Array.isArray(v) && v.length > 2 ? v[2] : undefined;
+      t.variables[vid] = cloud === undefined ? [name, ''] : [name, '', cloud];
+    }
+    for (const [lid, l] of Object.entries(t.lists ?? {})) {
+      if (Array.isArray(l) && l.length >= 2 && Array.isArray(l[1])) continue;
+      t.lists[lid] = [Array.isArray(l) ? l[0] : lid, []];
+    }
+  }
   for (const t of proj.targets) {
     t.variables ??= {};
     t.lists ??= {};
