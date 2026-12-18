@@ -18,6 +18,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const Packager = require('@turbowarp/packager');
 const JSZip = require('@turbowarp/jszip');
+const { injectThumbnail } = await import('./thumbnail.mjs');
 
 const { values: opt } = parseArgs({
   options: {
@@ -35,6 +36,9 @@ const { values: opt } = parseArgs({
     // unsandboxed (getSandboxMode: () => 'unsandboxed', see docs/research-audio.md section 2).
     // REPEATABLE: the type below is string, but multiple --extension flags are joined here.
     extension: { type: 'string', multiple: true, default: [] },
+    // PNG shown as a "cover screen": injected as a frontmost "thumb" sprite that is visible
+    // before the green flag and goes fully transparent when the project runs (see thumbnail.mjs).
+    thumbnail: { type: 'string' },
     title: { type: 'string', default: 'Scratch Browser' },
   },
 });
@@ -73,7 +77,11 @@ async function withExtensions(sb3Buffer, extensionFiles) {
   return zip.generateAsync({ type: 'arraybuffer' });
 }
 
-const loaded = await Packager.loadProject(await withExtensions(fs.readFileSync(opt.sb3), opt.extension ?? []));
+let sb3 = fs.readFileSync(opt.sb3);
+if (opt.thumbnail) {
+  sb3 = await injectThumbnail(sb3, opt.thumbnail, { stageWidth: Number(opt.width), stageHeight: Number(opt.height) });
+}
+const loaded = await Packager.loadProject(await withExtensions(sb3, opt.extension ?? []));
 const packager = new Packager.Packager();
 packager.project = loaded;
 const o = packager.options;
