@@ -30,8 +30,9 @@ export function decodeFrame(str) {
   const H = field(str, 5, 4, 'H');
   const flags = field(str, 9, 1, 'flags');
   if (W < 1 || H < 1) throw new Error(`bad scene size ${W}x${H}`);
-  // bit0 = clear; bit1 = batch end (frame-group proposal), no drawing effect. Nothing else is known.
-  if (flags > 3) throw new Error(`unknown flags ${flags}`);
+  // bit0 = clear; bit1 = batch end (frame-group proposal); bit2 = self-contained
+  // (newest-frame-wins, docs/pipeline.md) -- none has a drawing effect here. Values 8/9 (bit3) are not known.
+  if (flags > 7) throw new Error(`unknown flags ${flags}`);
 
   const rects = [];
   let pos = 10;

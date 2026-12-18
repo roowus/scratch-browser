@@ -1,5 +1,17 @@
 # Video mode: a lossy capture tier for heavy pages
 
+> **NEWEST-FRAME-WINS (v1.6).** The user found the frame rate good but the picture lagging: frames that arrived faster
+> than the render loop drew were replayed in order (a backlog of stale frames) instead of presenting the newest. Fix:
+> in the video tiers EVERY frame is now a complete picture -- `LiveSession` sends `fullFrameRuns` of the posterised
+> capture instead of a diff (on video content this costs almost the same: 147k vs 140k runs measured on gradient-y
+> 960x672 content) -- and the codec marks single-payload frames `FLAG_SELFCONTAINED` (flags bit2, value 4). The
+> project's render loop peeks at the NEWEST waiting frame and, when the bit is set, acks the whole backlog (one
+> cumulative `a,<seq>`, pushed BEFORE drawing so the server's window opens at once) and draws only that frame -- no
+> `x` resync, nothing missing. A steady-state video frame carries bit2 WITHOUT bit0: no erase, no chrome redraw; an
+> unchanged picture is still not sent at all. Normal-mode diffs are never marked and keep the draw-in-order behaviour.
+> Full details and the e2e evidence: docs/pipeline.md "Newest-frame-wins"; wire format: docs/protocol.md "Frame
+> payload" and "Ring buffer" rule 4.
+
 > **QUALITY KNOBS (v1.5).** The user found the frame rate good but the colour lossy; both knobs of the recipe are now
 > USER settings, chosen in the settings menu (the bar's **Set** button) and carried by the `q,<colours>,<jpegQ>`
 > upstream event: `colours` is the flat posterise palette size (8..256, mapped to per-channel power-of-two levels by

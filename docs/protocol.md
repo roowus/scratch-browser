@@ -41,9 +41,27 @@ ever overwriting one the project has not read yet. Lossless by construction; mea
 3. **Project.** When `seq != last`: `jump = seq - last`. If `1 <= jump <= K-1` it processes EVERY frame `last+1 .. seq`, in order, reading
    slot `i mod K` for frame `i` at the moment it draws it, and acks cumulatively (`a,<i>`; it may ack after every frame or after the batch,
    the event list coalesces a trailing ack so the newest replaces the older one).
-4. **Resync.** If `jump > K-1` the frames in between are gone (a server that broke the window, a lost write) and a diff cannot be applied out of
-   order: the project draws NOTHING, sets `last = seq`, acks `seq` (so the server does not wait for frames nobody will draw) and sends
-   `x,W,H,last`. The server answers with a FULL frame (`flags` bit0), see `x` below.
+4. **Newest-frame-wins (v1.6).** BEFORE drawing the backlog, the project peeks at the NEWEST waiting frame (slot `seq mod K` -- its slot is
+   never overwritten while it is unacked). If that frame's `flags` carry bit2 (SELFCONTAINED, "this frame alone reproduces the complete
+   picture": every video-tier frame, and a single-payload full capture in any mode), the project acks `seq` (ONE cumulative `a,<seq>`, sent
+   BEFORE drawing, so the server's window opens at once) and draws ONLY that frame -- the user's "finish drawing the current frame, then skip
+   straight to the newest complete frame". No `x` is sent: nothing is missing. This holds for ANY jump size (the newest slot is intact even
+   when `jump > K-1`). Frames without the bit (diffs) keep rules 3 and 5: they MUST be applied in order.
+5. **Resync.** If `jump > K-1` and the newest frame is NOT self-contained, the frames in between are gone (a server that broke the window, a
+   lost write) and a diff cannot be applied out of order: the project draws NOTHING, sets `last = seq`, acks `seq` (so the server does not wait
+   for frames nobody will draw) and sends `x,W,H,last`. The server answers with a FULL frame (`flags` bit0), see `x` below.
+6. **seq going back.** `seq < last` means the server counts from 0 again (it restarted, or this is a project restart whose `last` was taken
+   from the old run): the project sets `last = 0` (and treats the picture as not yet received), then follows the rules above, so frames
+   `1..` are drawn from the start. On a project restart a ring server writes `seq = 0` first (before frame 1).
+7. **Ack timeout.** If the oldest unacked frame is not acked within `ackTimeoutMs` (30 s; any ack progress restarts the clock) the server
+   gives up on everything in flight (`acked := seq`), drops what it had queued and sends a full frame (the project sees a jump and
+   resyncs if it is more than K-1 behind, else it simply draws the stale diffs and then the full frame, which clears).
+8. **Server pipelining.** While frames are in flight the server may capture and diff the next screenshot against what it LAST SENT (`sent`), and it
+   does, as long as the window has room. A capture only starts when nothing is waiting to be written, so a slow project never causes a
+   backlog: changes made while it is busy are folded into one diff. See `docs/pipeline.md`.
+9. **Big diffs** split over several payloads simply occupy consecutive slots (each payload is one frame with its own seq).
+10. **Resize** (`x` with a new size) does not forget frames in flight: the full frame at the new size is written, after them, as soon as the
+    window has room (a resize used to be answered at once, overwriting an undrawn slot and causing a storm of resyncs).
 5. **seq going back.** `seq < last` means the server counts from 0 again (it restarted, or this is a project restart whose `last` was taken
    from the old run): the project sets `last = 0` (and treats the picture as not yet received), then follows the rules above, so frames
    `1..` are drawn from the start. On a project restart a ring server writes `seq = 0` first (before frame 1).
@@ -74,7 +92,13 @@ rect   := x(4) y(4) w(4)                                  = 12 digits
 - `ver` = `1`.
 - `W`,`H` = scene size in scene pixels (the size of the picture the server rendered). Max 9999.
 - `flags`: bit0 (value 1) = "clear first": project does `erase all` before drawing. bit1 (value 2) is reserved by the
-  frame-group proposal (docs/high-motion.md, unused by default). All other bits must be 0.
+  frame-group proposal (docs/high-motion.md, unused by default). bit2 (value 4) = SELF-CONTAINED (newest-frame-wins,
+  v1.6): this frame alone reproduces the complete picture -- its runs cover every scene pixel -- so the project may
+  draw it without the frames before it (see "Ring buffer" rule 4). The server sets it on every video-tier frame and on
+  a full capture that fit ONE payload (a full that split is not reproducible from a single frame and is never marked).
+  It has no draw-time effect: the frame is drawn like any other; only the render loop's skip decision reads it.
+  A steady-state video frame is self-contained WITHOUT bit0 (it paints over the previous picture; erasing every frame
+  would flash the chrome and redraw it for nothing). The flags field is one digit: bit3 (values 8, 9) must not be sent.
 - `rgb` = 24-bit colour as a decimal integer, `0..16777215` (`R*65536 + G*256 + B`), 8 digits.
 - A group draws `n` rectangles of height `h` (scene pixels) in colour `rgb`. v1 servers only emit `h = 1` (horizontal runs);
   the field exists so large flat areas can later be drawn with a thicker pen.
@@ -217,6 +241,13 @@ the server produces them.
     blurry text. This is the ONLY tier that changes the scene size, and it does so through the EXISTING `x` path: the
     project switches to the Small resolution (the Detail row's Small preset path) and sends `x,480,336,last`; the server does NOT
     have a second scaling path.
+- **Every video-tier frame is a COMPLETE picture (v1.6, newest-frame-wins, docs/pipeline.md):** the server sends
+  `fullFrameRuns` of the posterised capture instead of a diff against the previous frame. On video-like content this
+  costs almost nothing (most pixels change anyway: 147k vs 140k runs measured on gradient-y content), and it buys
+  smoothness: frames that arrive faster than the project draws are SKIPPED to the newest instead of replayed (the
+  project peeks at the newest waiting frame, sees flags bit2, acks the backlog and draws only that frame). A
+  steady-state video frame carries bit2 WITHOUT bit0: it paints over the previous picture, no erase, no chrome redraw.
+  An unchanged picture (a poll timer or a no-op dirty mark) is still not sent at all.
 - A mode change is a FULL-FRAME RESYNC (`flags` bit0): the receiver's canvas holds a picture made of the old mode's
   pixels, so the new mode's diff is only valid against a picture encoded the same way. The server drains the send queue
   and waits for the in-flight frames to be acked before capturing, so no pre-switch diff mixes with the post-switch

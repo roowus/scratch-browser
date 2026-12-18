@@ -209,5 +209,7 @@ test('a ?stage=WxH connection URL changes nothing: the scene is exactly what the
   await t.sleep(200);
   assert.equal(t.live().W, W, 'no auto-adapt: the scene stayed at the size the project requested');
   assert.equal(t.live().H, H);
-  assert.ok(t.frames.every((f) => f.flags <= 3), 'no adopt flag was ever sent');
+  // bit2 (value 4) is FLAG_SELFCONTAINED now (docs/pipeline.md): full captures carry it. The old adopt flag
+  // (bit3, value 8) must never be sent.
+  assert.ok(t.frames.every((f) => f.flags <= 7 && !(f.flags & 8)), 'no adopt flag was ever sent');
 });

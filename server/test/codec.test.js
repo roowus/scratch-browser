@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { encodeFrames, MAX_PAYLOAD_DIGITS, MAX_GROUP_RECTS } from '../src/codec.js';
+import { encodeFrames, MAX_PAYLOAD_DIGITS, MAX_GROUP_RECTS, FLAG_CLEAR, FLAG_BATCH_END, FLAG_SELFCONTAINED } from '../src/codec.js';
 import { decodeFrame, rasterise, applyFrame } from '../src/refdecode.js';
 import { diffToRuns, fullFrameRuns } from '../src/diff.js';
 
@@ -255,7 +255,7 @@ test('decoder rejects malformed payloads', () => {
     'non-digit': good.slice(0, 30) + 'x' + good.slice(31),
     'separator': good.slice(0, 30) + ',' + good.slice(31),
     'zero W': '1000000041',
-    'unknown flag': good.slice(0, 9) + '4' + good.slice(10), // only bit0 (clear) and bit1 (batch end, a proposal) are known: flags > 3 is rejected
+    'unknown flag': good.slice(0, 9) + '8' + good.slice(10), // bit0 (clear), bit1 (batch end) and bit2 (self-contained) are known: bit3 (8/9) is not
     'rect outside (x+w)': good.slice(0, -12) + '000900020003',
     'rect outside (y)': good.slice(0, -12) + '000100040003',
     'w = 0': good.slice(0, -12) + '000100020000',
@@ -279,4 +279,58 @@ test('rasterise copies base and paints in order (later overwrites earlier)', () 
   );
   assert.deepEqual([...out], [0, 0, 255, 0, 255, 0, 0, 0, 255, 0, 0, 0]);
   assert.deepEqual([...base], new Array(12).fill(0));
+});
+
+// NEWEST-FRAME-WINS (docs/pipeline.md): FLAG_SELFCONTAINED marks a payload the project may draw WITHOUT the
+// frames before it (every video-tier frame, and a single-payload full capture in any mode).
+test('selfContained marks a single-payload encode with flags bit2; the marker combines with clear and batch end', () => {
+  const runs = [{ x: 0, y: 0, w: 2, rgb: 1 }, { x: 1, y: 1, w: 1, rgb: 2 }];
+  // a video-tier frame: full coverage WITHOUT erasing (no clear bit), self-contained marker only
+  const [video] = encodeFrames({ W: 3, H: 2, runs, selfContained: true });
+  assert.equal(decodeFrame(video).flags, FLAG_SELFCONTAINED);
+  // a full (clear) capture: both bits
+  const [resync] = encodeFrames({ W: 3, H: 2, runs, clear: true, selfContained: true });
+  assert.equal(decodeFrame(resync).flags, FLAG_CLEAR | FLAG_SELFCONTAINED);
+  // the header-only clear payload (the complete picture is the blank one) is marked too
+  const [blank] = encodeFrames({ W: 5, H: 5, runs: [], clear: true, selfContained: true });
+  assert.equal(decodeFrame(blank).flags, FLAG_CLEAR | FLAG_SELFCONTAINED);
+  // frame groups: batch end on the same single payload
+  const [both] = encodeFrames({ W: 3, H: 2, runs, clear: true, endOfBatch: true, selfContained: true });
+  assert.equal(decodeFrame(both).flags, FLAG_CLEAR | FLAG_BATCH_END | FLAG_SELFCONTAINED);
+  // default off: the wire is unchanged for callers that do not ask
+  assert.equal(decodeFrame(encodeFrames({ W: 3, H: 2, runs })[0]).flags, 0);
+  assert.equal(decodeFrame(encodeFrames({ W: 3, H: 2, runs, clear: true })[0]).flags, FLAG_CLEAR);
+});
+
+test('selfContained is never marked on a split encode: no single payload reproduces the picture', () => {
+  const rnd = prng(11);
+  const W = 37, H = 11;
+  const prev = randomImage(rnd, W, H, 5);
+  const next = mutate(rnd, prev, W, H, 0.9);
+  const payloads = encodeFrames({ W, H, runs: fullFrameRuns(next, W, H), clear: true, maxDigits: 200, selfContained: true });
+  assert.ok(payloads.length > 1, 'the test needs a split');
+  for (const p of payloads) assert.equal(decodeFrame(p).flags & FLAG_SELFCONTAINED, 0, 'a split full is not self-contained');
+  assert.equal(decodeFrame(payloads[0]).flags & FLAG_CLEAR, FLAG_CLEAR, 'the clear bit is still on the first payload');
+});
+
+test('refdecode accepts flags up to 7 (bit2 = self-contained) and still rejects 8/9', () => {
+  const runs = [{ x: 1, y: 2, w: 3, rgb: 255 }];
+  for (const flags of ['0', '1', '2', '3', '4', '5', '6', '7']) {
+    const f = decodeFrame('100100004' + flags + '00000255' + '0001' + '00001' + '000100020003');
+    assert.equal(f.flags, Number(flags));
+  }
+  for (const flags of ['8', '9']) {
+    assert.throws(() => decodeFrame('100100004' + flags + '00000255' + '0001' + '00001' + '000100020003'), /unknown flags/, flags);
+  }
+});
+
+test('a self-contained video-style frame reproduces the whole picture on top of an UNRELATED base (skipped intermediates)', () => {
+  const rnd = prng(12);
+  const W = 40, H = 30;
+  const pic = randomImage(rnd, W, H, 10);
+  const junk = randomImage(rnd, W, H, 10); // what a backlog of skipped diffs would have left on screen
+  const payloads = encodeFrames({ W, H, runs: fullFrameRuns(pic, W, H), selfContained: true });
+  assert.equal(payloads.length, 1);
+  const drawn = applyFrame(decodeFrame(payloads[0]), junk); // no clear bit: paints over the junk, covers every pixel
+  assert.deepEqual([...drawn], [...pic]);
 });

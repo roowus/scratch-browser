@@ -12,9 +12,11 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const pad = (n, w) => String(n).padStart(w, '0');
 
 // ---------------------------------------------------------------------------------------------- encoder
-/** groups: [{rgb, h, rects:[{x,y,w}]}] -> payload string (docs/protocol.md "Frame payload"). */
-export function encodeFrame({ W, H, clear = false, groups }) {
-  const out = ['1', pad(W, 4), pad(H, 4), clear ? '1' : '0'];
+/** groups: [{rgb, h, rects:[{x,y,w}]}] -> payload string (docs/protocol.md "Frame payload").
+ *  `sc` sets flags bit2 (value 4, FLAG_SELFCONTAINED): the frame alone reproduces the complete picture
+ *  (docs/pipeline.md "Newest-frame-wins"). */
+export function encodeFrame({ W, H, clear = false, sc = false, groups }) {
+  const out = ['1', pad(W, 4), pad(H, 4), String((clear ? 1 : 0) | (sc ? 4 : 0))];
   for (const g of groups) {
     for (let i = 0; i < g.rects.length || i === 0; i += 99999) {
       const chunk = g.rects.slice(i, i + 99999);
@@ -202,20 +204,22 @@ export class FakeServer {
   }
   /**
    * Send `raster` (W*H*3) as a frame; `clear` => full frame with flag bit0, otherwise only changed pixels.
-   * Before writing it waits for room in the window (`waitRoom`; not when `seq` is forced, which simulates a broken server), after
-   * writing it waits for the ack of that frame (`waitAck`, default; false = pipelined).
+   * `sc` => full coverage WITHOUT erasing, marked flags bit2 (self-contained, docs/pipeline.md): the video-tier
+   * frame shape the newest-frame-wins skip needs. Before writing it waits for room in the window (`waitRoom`; not
+   * when `seq` is forced, which simulates a broken server), after writing it waits for the ack of that frame
+   * (`waitAck`, default; false = pipelined).
    */
-  async sendRaster(raster, { W, H, clear = false, waitAck = true, waitRoom = true, seq } = {}) {
+  async sendRaster(raster, { W, H, clear = false, sc = false, waitAck = true, waitRoom = true, seq } = {}) {
     if (waitRoom && seq === undefined) await this.waitFor(() => this.seq - this.acked < this.window, 20000, 'room in the window');
     W ??= this.viewport.W;
     H ??= this.viewport.H;
-    const prev = clear ? null : this.sent;
-    const payload = encodeFrame({ W, H, clear, groups: diffToGroups(raster, prev, W, H) });
+    const prev = clear || sc ? null : this.sent;
+    const payload = encodeFrame({ W, H, clear, sc, groups: diffToGroups(raster, prev, W, H) });
     if (payload.length > 1_000_000) throw new Error(`payload too big: ${payload.length}`);
     const mySeq = seq ?? ++this.seq;
     this.seq = mySeq;
     this.sent = Buffer.from(raster);
-    this.sentFrames.push({ seq: mySeq, digits: payload.length, clear });
+    this.sentFrames.push({ seq: mySeq, digits: payload.length, clear, sc });
     this.conn.send([[`☁ f${this.K > 1 ? mySeq % this.K : 0}`, payload], ['☁ seq', mySeq]]);
     this.maxUnacked = Math.max(this.maxUnacked, mySeq - this.acked);
     if (waitAck) await this.waitFor(() => this.acked >= mySeq, 20000, `ack of seq ${mySeq}`);
@@ -223,7 +227,33 @@ export class FakeServer {
   }
   sendFull() {
     const { W, H } = this.viewport;
-    return this.sendRaster(this.sceneFn(W, H), { W, H, clear: true });
+    return this.sendRaster(this.sceneFn(W, H), { W, H, clear: true, sc: true });
+  }
+  /**
+   * Write TWO self-contained frames in ONE WebSocket message, both slots first and `seq` last: TurboWarp applies
+   * all updates of one message in a single task, so the project sees ONE atomic seq jump of 2 with both slots
+   * valid. This is the deterministic way to hand it a backlog of video-style frames (a real server writes them one
+   * message apart, and the project's ~30 Hz loop sees the same jump whenever a poll lands between two writes).
+   */
+  async sendRasterPair(rasterB, rasterC, { W, H } = {}) {
+    W ??= this.viewport.W;
+    H ??= this.viewport.H;
+    const pB = encodeFrame({ W, H, sc: true, groups: diffToGroups(rasterB, null, W, H) });
+    const pC = encodeFrame({ W, H, sc: true, groups: diffToGroups(rasterC, null, W, H) });
+    if (pB.length > 1_000_000 || pC.length > 1_000_000) throw new Error('payload too big');
+    const seqB = this.seq + 1;
+    const seqC = this.seq + 2;
+    this.seq = seqC;
+    this.sent = Buffer.from(rasterC);
+    this.sentFrames.push({ seq: seqB, digits: pB.length, clear: false, sc: true });
+    this.sentFrames.push({ seq: seqC, digits: pC.length, clear: false, sc: true });
+    this.conn.send([
+      [`☁ f${this.K > 1 ? seqB % this.K : 0}`, pB],
+      [`☁ f${this.K > 1 ? seqC % this.K : 0}`, pC],
+      ['☁ seq', seqC],
+    ]);
+    this.maxUnacked = Math.max(this.maxUnacked, seqC - this.acked);
+    return seqC;
   }
   async waitFor(pred, timeoutMs = 10000, what = 'condition') {
     const t0 = Date.now();

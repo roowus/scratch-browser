@@ -684,23 +684,11 @@ proc draw_frame {
         cur_w = fw;
         cur_h = fh;
         cur_k = STAGE_W / fw;
-        # STAGE-HINT AUTO-ADAPT (v1.5, flags bit2 = 4): a FULL frame whose size the SERVER chose (the largest Detail
-        # preset that fits the player's window). Adopt it as our own requested size -- the same state a switch of ours
-        # would set -- so the wrong-size watchdog below does not ask for the old size straight back. Note: a frame the
-        # server auto-adopted is always a full frame, so this cannot flip a manual switch mid-diff.
-        if flags > 3 {
-            scene_w = fw;
-            k = STAGE_W / fw;
-            scene_h = floor((STAGE_H - BAR) / k);
-            sw_dirty = 1;           # the Detail readout follows the adopted size (the menu repaints when open)
-            local di = 1;       # the menu's Detail row follows the adopted size
-            repeat length det_lv {
-                if det_lv[di] + 0 == fw {
-                    det_i = di;
-                }
-                di++;
-            }
-        }
+        # flags bit2 (value 4) = FLAG_SELFCONTAINED (docs/protocol.md "Frame payload"): this frame alone reproduces the
+        # complete picture. It needs no draw-time handling here -- its runs are drawn like any other frame's -- the
+        # RENDER LOOP reads it (fdata[10] > 3) to skip a backlog of waiting frames straight to the newest one. The old
+        # stage-hint/adopt logic that used to live at this spot was removed with the auto policy it served
+        # (docs/protocol.md "Quality settings (v1.5)": only a project `x` event changes the scene size).
         # A frame whose size is not the size we asked for (a stale frame from before a Small/Full switch, or a server race)
         # starts a timer; the main loop re-asks if it persists. A frame of the right size clears it.
         if fw != scene_w {
@@ -855,33 +843,59 @@ onflag {
                 got_frame = 0;
             }
             jump = target - last;
-            if jump >= 1 and jump < RING_K {
-                # Draw EVERY frame from last+1 to seq, in order. Slot n mod RING_K still holds frame n: the server writes frame m
-                # only after frame m-(RING_K-1) was acked. Ack each one (cumulative, the newest ack replaces an older one in the
-                # event list), so a long batch frees window while it is still drawing.
-                if fallback == 1 {
-                    fallback = 0;
-                    erase_all;
-                    draw_chrome;
-                }
-                repeat jump {
-                    last++;
-                    load_slot last;
+            if jump >= 1 {
+                # NEWEST-FRAME-WINS (docs/pipeline.md): peek at the NEWEST waiting frame FIRST. Its slot still holds it
+                # (frame n lives in slot n mod RING_K until frame n+RING_K is written, and nothing beyond seq exists). If it
+                # is self-contained (flags bit2, docs/protocol.md "Frame payload" -- every video-tier frame, and a
+                # single-payload full capture in any mode), it can be drawn WITHOUT the frames before it: ack the whole
+                # backlog (cumulative, one event -- this opens the server's window at once, and `fdata` keeps a reference to
+                # the payload while later writes reuse the slots), then draw ONLY the newest frame. The user's ask: "finish
+                # drawing the current frame, then skip straight to the newest complete frame" -- no stale backlog replayed,
+                # and no `x` resync either, because nothing is missing.
+                load_slot target;
+                if fdata[10] > 3 {
+                    last = target;
                     got_frame = 1;
-            last_frame_t = timer();
-                    draw_frame;
+                    last_frame_t = timer();
                     push_event "a," & last, 1;
+                    if fallback == 1 {
+                        fallback = 0;
+                        erase_all;
+                        draw_chrome;
+                    }
+                    draw_frame;
+                    if menu_open == 1 {
+                        menu_dirty = 1;     # the frame drew underneath the panel: repaint the panel on top
+                    }
+                } elif jump < RING_K {
+                    # Diffs must be applied in order: draw EVERY frame from last+1 to seq. Slot n mod RING_K still holds
+                    # frame n (the server writes frame m only after frame m-(RING_K-1) was acked). Ack each one (cumulative,
+                    # the newest ack replaces an older one in the event list), so a long batch frees window while it draws.
+                    if fallback == 1 {
+                        fallback = 0;
+                        erase_all;
+                        draw_chrome;
+                    }
+                    repeat jump {
+                        last++;
+                        load_slot last;
+                        got_frame = 1;
+                        last_frame_t = timer();
+                        draw_frame;
+                        push_event "a," & last, 1;
+                    }
+                    if menu_open == 1 {
+                        menu_dirty = 1;     # the frame drew underneath the panel: repaint the panel on top
+                    }
+                } else {
+                    # More than RING_K-1 frames behind AND the newest frame is a diff: the slots of the in-between frames are
+                    # overwritten and diffs cannot be applied out of order, so draw NOTHING, skip to the newest seq, ack it
+                    # (the server must not wait for frames nobody will draw) and ask for a full frame. `last` in the event
+                    # tells the server which frames we have consumed.
+                    last = target;
+                    push_event "a," & last, 1;
+                    send_event "x," & scene_w & "," & scene_h & "," & last;
                 }
-                if menu_open == 1 {
-                    menu_dirty = 1;     # the frame drew underneath the panel: repaint the panel on top
-                }
-            } elif jump >= RING_K {
-                # More than RING_K-1 frames behind: the slots of the in-between frames are overwritten and diffs cannot be applied
-                # out of order, so draw NOTHING, skip to the newest seq, ack it (the server must not wait for frames nobody will
-                # draw) and ask for a full frame. `last` in the event tells the server which frames we have consumed.
-                last = target;
-                push_event "a," & last, 1;
-                send_event "x," & scene_w & "," & scene_h & "," & last;
             }
         }
         # Self-heal: the picture on screen is not the size we asked for and has been that way for MISMATCH_SECS. Ask again.

@@ -34,7 +34,16 @@ export const FLAG_CLEAR = 1;
 // never shows its earlier frames as a partial repaint (bands). Servers that do not set it and
 // projects that ignore it behave exactly as today.
 export const FLAG_BATCH_END = 2;
-export const FLAG_KNOWN = FLAG_CLEAR | FLAG_BATCH_END;
+// NEWEST-FRAME-WINS (docs/pipeline.md "Newest-frame-wins", docs/video-mode.md): bit2 (value 4)
+// means "this frame alone reproduces the complete picture": every scene pixel is covered by its
+// runs, so the project may draw it WITHOUT the frames before it. When several frames are waiting
+// (they arrived faster than the render loop draws), the project peeks at the NEWEST one and, if
+// it carries this bit, acks the whole backlog and draws only that frame -- the user's "finish
+// drawing the current frame, then skip straight to the newest complete frame". The flags field
+// is ONE digit, so the bit reuses the value freed when the old stage-hint/adopt bit (also 4) was
+// removed; the worst combination clear|batch|selfContained = 7 still fits one digit (8/9 unused).
+export const FLAG_SELFCONTAINED = 4;
+export const FLAG_KNOWN = FLAG_CLEAR | FLAG_BATCH_END | FLAG_SELFCONTAINED;
 export const HEADER_DIGITS = 10;
 export const GROUP_HEADER_DIGITS = 17; // rgb(8) h(4) n(5)
 export const RECT_DIGITS = 12; // x(4) y(4) w(4)
@@ -55,14 +64,21 @@ for (let i = 0; i < 10000; i++) P4[i] = String(i).padStart(4, '0');
  * flags bit1 ("this was the last frame of the update; draw now"). Projects that ignore bit1 are
  * unaffected; `refdecode` accepts and ignores it.
  *
+ * With `selfContained` (newest-frame-wins, FLAG_SELFCONTAINED) the payload is marked "this frame
+ * alone reproduces the complete picture" (flags bit2). The bit is only truthful on a SINGLE-payload
+ * encode -- a full capture that split is not reproducible from one frame -- so the codec sets it
+ * only when exactly one payload came out (also on the header-only clear payload: the complete
+ * picture is the blank one). Callers pass it for captures whose runs cover the whole scene: every
+ * video-tier frame and a normal-mode full.
+ *
  * An empty `runs` with `clear=false` returns `[]` (nothing to send); with `clear=true` it returns
  * a single header-only payload.
  *
- * @param {{W:number,H:number,runs:{x:number,y:number,w:number,rgb:number}[],clear?:boolean,maxDigits?:number,endOfBatch?:boolean}} o
+ * @param {{W:number,H:number,runs:{x:number,y:number,w:number,rgb:number}[],clear?:boolean,maxDigits?:number,endOfBatch?:boolean,selfContained?:boolean}} o
  * @returns {string[]}
  * @throws {RangeError} on invalid sizes, runs outside the scene, w<1, rgb out of range
  */
-export function encodeFrames({ W, H, runs, clear = false, maxDigits = MAX_PAYLOAD_DIGITS, endOfBatch = false }) {
+export function encodeFrames({ W, H, runs, clear = false, maxDigits = MAX_PAYLOAD_DIGITS, endOfBatch = false, selfContained = false }) {
   if (!Number.isInteger(W) || !Number.isInteger(H) || W < 1 || H < 1 || W > MAX_DIMENSION || H > MAX_DIMENSION) {
     throw new RangeError(`scene size must be 1..${MAX_DIMENSION}, got ${W}x${H}`);
   }
@@ -96,7 +112,9 @@ export function encodeFrames({ W, H, runs, clear = false, maxDigits = MAX_PAYLOA
   }
 
   if (count === 0)
-    return clear ? [header(W, H, FLAG_CLEAR | (endOfBatch ? FLAG_BATCH_END : 0))] : [];
+    return clear
+      ? [header(W, H, FLAG_CLEAR | (endOfBatch ? FLAG_BATCH_END : 0) | (selfContained ? FLAG_SELFCONTAINED : 0))]
+      : [];
 
   // Pass 2: counting sort of run indices by group id (stable => scanline order kept inside a group).
   const G = groupColours.length;
@@ -139,7 +157,11 @@ export function encodeFrames({ W, H, runs, clear = false, maxDigits = MAX_PAYLOA
       pos += n;
     }
   }
+  // The self-contained marker is only truthful when the whole picture fits ONE payload: no flush so far
+  // means the final push below is the one and only payload.
+  const single = payloads.length === 0;
   if (endOfBatch) parts[0] = withFlag(parts[0], FLAG_BATCH_END);
+  if (selfContained && single) parts[0] = withFlag(parts[0], FLAG_SELFCONTAINED);
   payloads.push(parts.join(''));
   return payloads;
 }

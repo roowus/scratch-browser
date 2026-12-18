@@ -168,6 +168,45 @@ describe('with a server', () => {
     assert.equal(server.events.slice(server.cursor).filter((e) => e.type === 'x').length, 0, 'a jump of 2 is inside the window: no resync');
   });
 
+  test('newest-frame-wins: a backlog of self-contained (video-style) frames is skipped to the newest -- no intermediate ack, no resync', async () => {
+    // The user report: when frames arrive faster than the render loop draws them, the project replayed the backlog
+    // in order, showing stale frames. When the NEWEST waiting frame is self-contained (flags bit2, docs/pipeline.md:
+    // every video-tier frame), it must ack the whole backlog and draw ONLY that frame -- "finish drawing the current
+    // frame, then skip straight to the newest complete frame" -- and NOT ask for a resync (nothing is missing).
+    const heavy = (t) => {
+      // a full-coverage picture of 8064 runs (672 rows x 12 bands of 80 px, distinct colours): slow enough to draw
+      // (~24k pen operations) that the project is busy with frame A when the backlog lands
+      const b = Buffer.alloc(960 * 672 * 3);
+      for (let y = 0; y < 672; y++)
+        for (let s = 0; s < 12; s++) fillRect(b, 960, 672, s * 80, y, 80, 1, (t * 0x2a2a2a + s * 0x1d1d1d + y * 0x000707) % 0xffffff);
+      return b;
+    };
+    server.cursor = server.events.length;
+    const rA = heavy(1);
+    await server.sendRaster(rA, { clear: true, sc: true, waitAck: false }); // the frame the project starts drawing
+    await sleep(250); // the loop took it (a self-contained frame is acked BEFORE it is drawn) and is busy now
+    const rB = heavy(2);
+    const rC = heavy(3);
+    const t0 = Date.now();
+    const seqC = await server.sendRasterPair(rB, rC); // ONE WebSocket message: an atomic jump of 2, both slots valid
+    await server.waitFor(() => server.acked >= seqC, 30000, 'ack of the newest frame');
+    const ackMs = Date.now() - t0;
+    let stage;
+    for (let i = 0; i < 40; i++) {
+      await sleep(200);
+      stage = await readStage(player.canvas);
+      if (diffStats(pageArea(stage), rC).mae < MAE_LIMIT) break;
+    }
+    save('newest-frame.png', stage.png);
+    const st = diffStats(pageArea(stage), rC);
+    const stB = diffStats(pageArea(stage), rB);
+    console.log(`newest-frame-wins: acked ${server.acked}/${server.seq}, newest ack ${ackMs} ms after the backlog landed, stage MAE vs NEWEST ${st.mae.toFixed(3)}, vs the skipped middle frame ${stB.mae.toFixed(3)}`);
+    assert.ok(st.mae < MAE_LIMIT, `the stage shows the NEWEST frame (MAE vs newest ${st.mae.toFixed(3)}, vs the skipped middle ${stB.mae.toFixed(3)})`);
+    const evs = server.eventsSince(server.cursor);
+    assert.equal(evs.some((e) => e.type === 'x'), false, 'no resync: the newest frame was complete, so no x event (no resync storm)');
+    assert.equal(evs.some((e) => e.type === 'a' && Number(e.args[0]) === seqC - 1), false, 'the middle frame was never acked: the backlog was skipped, not replayed');
+  });
+
   test('(e) a click in the page area sends d,x,y then u,x,y in scene px (and no legacy c)', async () => {
     server.cursor = server.events.length;
     for (const [cx, cy] of [[100, 200], [480, 400], [859, 719], [1, BAR + 1]]) {

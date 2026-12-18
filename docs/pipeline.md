@@ -13,8 +13,11 @@ implemented, why it is lossless, how the server decides when to capture, and wha
   means an old single-slot project (window 1, slot f0, behaviour unchanged).
 * Frame `n` is written to slot `f<n mod 3>` with `seq = n` in ONE WebSocket frame, slot value first, `seq` last.
 * At most **K-1 = 2** frames unacked: frame `m` is written only if `acked >= m - 2`. `acked` is the highest cumulative ack (`a,N`).
-* The project processes **every** seq from `last+1` to the `seq` it sees, in order, reading slot `i mod 3`, and acks after each frame.
-* A jump larger than 2 (the in-between slots are gone) makes it draw nothing, skip to `seq`, ack it and send `x,W,H,last`. The server answers with a
+* The project processes **every** seq from `last+1` to the `seq` it sees, in order, reading slot `i mod 3`, and acks after each frame --
+  UNLESS the NEWEST waiting frame is self-contained (flags bit2, `FLAG_SELFCONTAINED`, v1.6): then it acks the whole backlog at once (BEFORE
+  drawing, so the server's window opens immediately) and draws only that frame, at any jump size, without an `x`. See "Newest-frame-wins" below.
+* A jump larger than 2 with a self-contained NEWEST frame is subsumed by that rule (the newest slot is always intact). With a diff as the newest
+  frame (the in-between slots are gone) it still draws nothing, skips to `seq`, acks it and sends `x,W,H,last`. The server answers with a
   full frame. `seq` going backwards means "the numbering restarted" (server restart or green flag): `last = 0`, no resync.
 * Resize, restart, ack timeout, settle pass, wrong-size screenshot handling, event de-duplication: unchanged in meaning. A resize does not forget
   frames in flight (its full frame waits for room in the window, behind them). The ack timeout gives up on everything unacked at once, and
@@ -42,6 +45,48 @@ A new screenshot may start while up to K-2 = 1 frame is in flight, never while t
 * With a one-frame window (old project) the rule is exactly the old "capture after the ack".
 
 `{ maxWindow: n }` caps the unacked frames whatever the project announces (`maxWindow: 1` = never pipeline, the project still uses its slots).
+
+## Newest-frame-wins (v1.6: skip a backlog, don't replay it)
+
+The user report: during video the picture lags and looks less smooth than it should. Cause: when frames arrive faster
+than the render loop draws them (the loop polls `seq` at the player's step rate, so a frame can be written while the
+previous one is still being drawn, and TurboWarp's variable coalescing turns two written frames into one observed
+jump), the `repeat jump` branch drew EVERY queued frame in order -- replaying a backlog of stale frames instead of
+presenting the newest. The ask: **"finish drawing the current frame, then skip straight to the newest complete
+frame."**
+
+Skipping is only legal when the frame you land on does not need the ones before it. That is a property the project
+cannot see in the slot digits alone, so the SERVER marks it: `flags` bit2 (value 4, `FLAG_SELFCONTAINED` in
+`server/src/codec.js`) means "this frame alone reproduces the complete picture". The codec sets it only when the
+encode yielded exactly ONE payload -- a full capture that split is not reproducible from a single frame and is drawn
+in order as before. `refdecode` accepts flags up to 7 (8/9, bit3, stay unknown).
+
+Who is self-contained:
+
+* **Every video-tier frame** (docs/video-mode.md): `LiveSession` sends `fullFrameRuns` of the posterised capture
+  instead of a diff. On video-like content this is nearly free (most pixels change anyway: 147k vs 140k runs measured
+  on gradient-y 960x672 content), and it buys the skip. Steady-state video frames carry bit2 WITHOUT bit0: no erase,
+  no chrome redraw, the new picture paints over the old one. An unchanged picture (a poll timer, a no-op dirty mark)
+  is still not sent at all -- `#capture` compares the new picture byte-for-byte with `sent` (the old diff path
+  expressed "nothing changed" as zero runs; a full-coverage path must check explicitly).
+* **A normal-mode full capture that fit one payload** (first frame, resyncs, size changes, ack-timeout recovery): the
+  project may then also skip stale diffs queued in front of a resync without asking for it again.
+* **Never a diff** (normal-mode incremental frames): those keep rule 3 -- draw in order, ack each -- unchanged.
+
+Safety of the skip (why it cannot lose a pixel): the backlog ack (`a,<seq>`, cumulative) is pushed BEFORE the newest
+frame is drawn, exactly like the old `jump > K-1` path, so the server's window opens at once and a slot is only
+reused for a frame the project has consumed; `fdata` holds a reference to the payload while later writes rotate the
+slots. After the skip the project's canvas equals the server's `sent` (the newest picture), so the cumulative ack
+stays truthful and the next diff applies cleanly. The draw-time behaviour of `draw_frame` is untouched: a
+self-contained frame's runs are drawn like any other frame's; only the loop's decision reads the flag.
+
+E2E evidence (`tools/e2e/e2e.test.mjs`, "newest-frame-wins"): three ~8k-run full frames with distinct content; frame A
+is sent alone (the project acks it and starts drawing its ~24k pen operations), then frames B and C land in ONE
+atomic message (a jump of 2 with a self-contained newest). New behaviour: the newest frame is acked ~32 ms after the
+backlog landed (well before its own drawing finishes), the stage matches frame C (MAE 1.0) and NOT frame B (MAE 66),
+frame B is NEVER acked, and no `x` is sent. The same test against the pre-change project fails: the backlog is
+replayed, and the intermediate ack for frame B arrives. The 60-diff ring test and the skipped-seq (`x`) test are
+unchanged and green: normal-mode diffs keep the exact old behaviour.
 
 ## State kept by the server (`LiveSession`)
 
@@ -96,8 +141,13 @@ round trips are what is left. Not measured on a GPU here.
   `x,W,H,last`, old project without K, resize with frames in flight, ack timeout and ack progress, project restart (`seq = 0` first), K clamping.
 * `server/test/live.test.js`, `live-latency.test.js`: unchanged and green with an old (K = 1) project; `events.test.js`: optional `K` / `last` arguments.
 * `tools/e2e/e2e.test.mjs` (real player): the FakeServer in `tools/e2e/harness.mjs` is an independent ring encoder (K from the hello, window K-1,
-  slot `n mod K`). New test: 60 small diffs written back to back (2 in flight) give a stage byte-identical to the same 60 frames sent one at a time,
-  and no `x` event; the skipped-seq test now skips 3 (a jump of 2 is legal) and checks the `last` argument.
+  slot `n mod K`; `sc` marks flags bit2, `sendRasterPair` writes two frames in one atomic WebSocket message). New test: 60 small diffs written back
+  to back (2 in flight) give a stage byte-identical to the same 60 frames sent one at a time, and no `x` event; the skipped-seq test now skips 3 (a
+  jump of 2 is legal) and checks the `last` argument; the newest-frame-wins test (above) proves the backlog skip.
+* `server/test/codec.test.js`: FLAG_SELFCONTAINED on a single-payload encode (alone, with clear, with batch end), never on a split one; refdecode
+  accepts flags 0..7 and rejects 8/9; a self-contained frame reproduces the whole picture on top of an unrelated base.
+* `server/test/live-video.test.js`: every steady-state video frame is a non-clear full marked FLAG_SELFCONTAINED and reproduces the posterised
+  picture alone; normal mode keeps unmarked diffs. `server/test/live.test.js` / `live-ring.test.js` (the project-loop model) are unchanged and green.
 * `tools/live/latency-stress.mjs --latencies 80 --shot-delay 300`: **0/60 checks failed** on this code. The unmodified script reports 7/60 "last frame
   header != server scene" failures only because it looks for the frame header in the `f0` write, and 2 of 3 frames now go to `f1` / `f2`; with that one
   line changed to match `f\d` (run from a temporary copy, not committed) the result is 0/60. `tools/live/` was read-only for this change: please apply the

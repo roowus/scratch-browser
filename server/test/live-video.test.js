@@ -223,3 +223,46 @@ test('a repeated v at the current mode does nothing (no second resync)', async (
   assert.equal(t.frames.length, 2, 'no extra frame');
   assert.equal(t.fake.captureCalls.length, calls, 'no extra setCaptureFormat');
 });
+
+// NEWEST-FRAME-WINS (docs/pipeline.md, docs/video-mode.md): in a video tier EVERY frame is a complete picture
+// (fullFrameRuns instead of a diff), so the project can skip a backlog of waiting frames straight to the newest
+// one. The codec marks single-payload frames FLAG_SELFCONTAINED (flags bit2, value 4).
+test('in video mode every steady-state frame is a full picture marked FLAG_SELFCONTAINED (no erase, no diff)', async (ctx) => {
+  const t = await setup({}, ctx);
+  t.send(`h,1,${W},${H}`);
+  await t.until(() => t.frames.length === 1);
+  t.send('a,99999', 'v,1'); // switch while everything is acked: the resync is the clear frame
+  // frame 1 (the normal-mode full) ALSO carries the self-contained bit now, so wait for the SECOND frame
+  await t.until(() => t.frames.length >= 2 && t.frames.at(-1).flags & 1, 4000);
+  assert.equal(t.frames.at(-1).flags, 1 | 4, 'the resync frame is clear AND self-contained');
+  t.send('a,99999');
+  const n = t.frames.length;
+  t.fake.noise(); // a whole new heavy picture: the old path would send a DIFF against `sent`
+  t.fake.emit('dirty');
+  await t.until(() => t.frames.length > n && !(t.frames.at(-1).flags & 1), 4000);
+  const f = t.frames.at(-1);
+  assert.equal(f.flags & 1, 0, 'a steady-state video frame does not erase (it paints over the previous picture)');
+  assert.equal(f.flags & 4, 4, 'FLAG_SELFCONTAINED: the project may skip straight to this frame');
+  // the frame ALONE reproduces the whole posterised picture, even on top of an unrelated picture (the
+  // intermediate frames a newest-wins skip would leave undrawn)
+  const junk = new Uint8Array(W * H * 3).fill(66);
+  assert.deepEqual(
+    [...applyFrame(decodeFrame(f.payload), junk)],
+    [...posterise(t.fake.img, W, H, levelsForCount(256).levels)],
+    'the video frame is self-contained',
+  );
+});
+
+test('normal mode keeps diffs: they are applied in order and never marked self-contained', async (ctx) => {
+  const t = await setup({}, ctx);
+  t.send(`h,1,${W},${H}`);
+  await t.until(() => t.frames.length === 1);
+  t.send('a,99999');
+  const n = t.frames.length;
+  t.fake.dot(); // one changed pixel
+  t.fake.emit('dirty');
+  await t.until(() => t.frames.length > n, 4000);
+  const f = t.frames.at(-1);
+  assert.equal(f.flags, 0, 'a normal-mode diff carries no flags: the project must draw it in order');
+  assert.ok(decodeFrame(f.payload).rects.length < 5, 'and it is a diff, not a full picture');
+});

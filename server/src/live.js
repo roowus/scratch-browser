@@ -3,7 +3,8 @@
 //
 // Flow:  project --ev--> parse/dedupe --> page actions --> page 'dirty' --> screenshot --> diff vs last sent
 //        --> encode --> up to K-1 frames in flight (ring of K slots) --> project draws them in order and acks (a,<seq>,
-//        cumulative) --> next frame. See docs/protocol.md "Ring buffer" and docs/pipeline.md.
+//        cumulative) -- unless the newest waiting frame is self-contained (docs/pipeline.md "Newest-frame-wins"): then
+//        it acks the backlog and draws only that frame --> next frame. See docs/protocol.md "Ring buffer" and docs/pipeline.md.
 //
 // Rules this file enforces:
 //  - frame n goes into slot n mod K (variable f<n mod K>) together with seq=n in ONE WebSocket frame, slot FIRST, seq LAST;
@@ -709,9 +710,28 @@ export class LiveSession {
       // the transformed pixels, so the diff must be against what it drew). Identity when no mode is active.
       const pic = this.frameTransform ? this.frameTransform(shot.rgb, this.W, this.H) : shot.rgb;
       const full = this.forceFull || !this.sent || this.sent.length !== pic.length;
-      const runs = full ? fullFrameRuns(pic, this.W, this.H) : diffToRuns(this.sent, pic, this.W, this.H);
+      // NEWEST-FRAME-WINS (docs/pipeline.md, docs/video-mode.md): a frame the project may land on WITHOUT the frames
+      // before it must be a complete picture. In the video tiers EVERY frame is one: video content changes most pixels
+      // anyway, so fullFrameRuns costs about the same as the diff (measured: 147k vs 140k runs on gradient-y content),
+      // and every frame can then be drawn on its own -- when frames arrive faster than the project draws, it skips the
+      // backlog straight to the newest instead of replaying stale frames. Normal mode keeps diffs (they MUST be applied
+      // in order) and only a real full capture is self-contained. Single-payload encodes are marked FLAG_SELFCONTAINED
+      // so the project can tell; a full that split is not reproducible from one frame and is drawn in order as today.
+      const whole = full || isVideoMode(this.videoMode);
+      // An identical re-capture (a poll timer, a dirty mark that changed nothing) must stay a no-op: the diff path
+      // produced zero runs and sent nothing, but fullFrameRuns always produces runs, so an unchanged picture has to
+      // be recognised explicitly. A forced full (`full`) goes out even when the picture is unchanged.
+      const unchanged =
+        !full &&
+        this.sent &&
+        pic.length === this.sent.length &&
+        Buffer.compare(
+          Buffer.from(pic.buffer, pic.byteOffset, pic.byteLength),
+          Buffer.from(this.sent.buffer, this.sent.byteOffset, this.sent.byteLength),
+        ) === 0;
+      const runs = unchanged ? [] : whole ? fullFrameRuns(pic, this.W, this.H) : diffToRuns(this.sent, pic, this.W, this.H);
       if (full || runs.length) {
-        const payloads = encodeFrames({ W: this.W, H: this.H, runs, clear: full, maxDigits: this.maxDigits, endOfBatch: this.frameGroups });
+        const payloads = encodeFrames({ W: this.W, H: this.H, runs, clear: full, maxDigits: this.maxDigits, endOfBatch: this.frameGroups, selfContained: whole });
         this.queue.push(...payloads); // `queue` was empty: a capture only starts when nothing is waiting
         if (full) {
           this.lastFullAt = Date.now();
@@ -725,7 +745,7 @@ export class LiveSession {
         this.settleTimer = null;
         this.#markTouched(runs, full, prevPicture, pic);
         this.settlePasses = 0;
-        this.log(`capture: ${full ? 'full' : 'diff'} ${runs.length} runs -> ${payloads.length} frame(s)`);
+        this.log(`capture: ${full ? 'full' : whole ? 'whole' : 'diff'} ${runs.length} runs -> ${payloads.length} frame(s)`);
       }
     } catch (e) {
       this.log('capture failed', e?.message);
