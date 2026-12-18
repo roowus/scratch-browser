@@ -167,6 +167,7 @@ var menu_my1 = 0;
 var run_w = 0;              # the clipped width of the run currently being drawn
 var menu_in = 0;            # result of menu_hit
 var audio_on = 0;           # the Audio setting: 0 = off, 1 = on (the extension connects on au,1)
+var audio_ext = 0;          # 1 while the Browser Audio extension is loaded (it asserts this every poll; read-only for the project)
 var mry = 0;                # y of the menu row being drawn / hit-tested
 # mouse polling (mouse_poll)
 var m_down = 0;             # mouse_down() at the previous poll
@@ -1104,9 +1105,20 @@ proc menu_draw_row k {
             v = "Low";
         }
     } elif $k == 6 {
-        v = "Off";
-        if audio_on == 1 {
-            v = "On";
+        # The audio itself is played by the Browser Audio custom extension (docs/audio-impl.md): it can only exist
+        # in TurboWarp / the packaged player, NEVER on scratch.mit.edu. The extension asserts the stage variable
+        # `audio_ext = 1` every poll (see audio-extension.js), so 0 means it is not running -- say so instead of
+        # letting the user toggle a setting that cannot do anything.
+        if audio_ext == 1 {
+            v = "Off";
+            if audio_on == 1 {
+                v = "On";
+            }
+        } else {
+            v = "No ext";
+            if audio_on == 1 {
+                v = "On (no ext)";
+            }
         }
     } else {
         v = zoom_pct & "%";
