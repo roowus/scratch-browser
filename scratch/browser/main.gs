@@ -1,5 +1,6 @@
 costumes "blank.svg";
 %include lib/font
+%include lib/demo-frames
 
 # =====================================================================================================
 # scratch-browser client for docs/protocol.md (wire protocol v1). One sprite does everything.
@@ -32,6 +33,7 @@ proc tunables {
     EXTR = 0.02;            # scene px: right end of a run is the last pixel's centre + EXTR
     FULL_W = 960;           # scene width in "full" mode  (k = 1)
     SMALL_W = 480;          # scene width in "small screen" mode (k = 2)
+    DEMO_W = 240;           # scene width of the demo tour (docs/demo-mode.md), k = 4; scene_h = 672 / 4 = 168
     SCROLL_STEP = 100;      # scene px per arrow key press / scroll button
     PAGE_STEP = 0.85;       # fraction of the scene height for page up / page down
     ACK_COALESCE = 1;       # 1: a new ack replaces a trailing ack in the event list
@@ -60,7 +62,7 @@ proc tunables {
     MENU_X = 270;
     MENU_Y = 120;
     MENU_W = 420;
-    MENU_H = 228;           # 40 title + 4 rows x 44 + 12 margin
+    MENU_H = 272;           # 40 title + 5 rows x 44 + 12 margin (Colours, Quality, Detail, Video, Zoom)
     MENU_ROW = 44;          # row pitch (each row's controls are 36 high)
     MENU_LBL_X = 16;        # label offset inside the panel
     MENU_VAL_X = 130;       # value pill offset inside the panel, 130 wide
@@ -72,9 +74,10 @@ proc tunables {
 # ------------------------------------------------------------------------------------------------------
 
 # Buttons in the bar (UI px): ONE source of truth for drawing (draw_button) and hit testing (bar_click). Index = button id.
-# The URL field is 4; 9 and 10 are the two segments of the Small | Full switch (drawn together by draw_switch); 11 is the
-# Video toggle (docs/video-mode.md). There are no scroll buttons: the user scrolls with the arrow keys / page up / page down
-# (s events). Hit area of a button: its x range [btn_x, btn_x + btn_w) and the WHOLE bar height (y < BAR); gaps hit nothing.
+# The URL field is 4 and takes the whole middle. There is no Small | Full switch and no Video toggle in the bar any
+# more: the settings panel owns both (Detail row / Video row). There are no scroll buttons: the user scrolls with
+# the arrow keys / page up / page down (s events). Hit area of a button: its x range [btn_x, btn_x + btn_w) and the
+# WHOLE bar height (y < BAR); gaps hit nothing.
 %define B_BACK 1
 %define B_FWD 2
 %define B_RELOAD 3
@@ -83,13 +86,10 @@ proc tunables {
 %define B_ZOUT 6
 %define B_ZPCT 7
 %define B_ZIN 8
-%define B_SMALL 9
-%define B_FULL 10
-%define B_VIDEO 11
-%define B_GEAR 12
-list btn_x = [6, 42, 78, 116, 512, 568, 604, 660, 696, 752, 808, 874];
-list btn_w = [32, 32, 32, 392, 52, 32, 52, 32, 52, 52, 62, 60];
-list btn_label = ["<", ">", "", "", "Type", "-", "", "+", "Small", "Full", "Normal", ""];   # the last is the settings button: a drawn gear icon (draw_gear), no text
+%define B_GEAR 9
+list btn_x = [6, 42, 78, 116, 702, 760, 796, 852, 890];
+list btn_w = [32, 32, 32, 578, 52, 32, 52, 32, 60];
+list btn_label = ["<", ">", "", "", "Type", "-", "", "+", ""];   # the last is the settings button: a drawn gear icon (draw_gear), no text
 list zoom_lv = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];   # Chrome's zoom levels
 var ZOOM_100 = 8;           # index of 100 in zoom_lv
 var BTN_Y = 8;
@@ -139,9 +139,9 @@ var jump = 0;
 var zoom_i = 8;             # index into zoom_lv; the project starts at 100 (the server resets zoom on `h`)
 var zoom_pct = 100;
 var zoom_dirty = 0;         # set by the click thread, the render loop repaints the readout
-var sw_dirty = 0;           # same for the Small | Full switch
-var video_mode = 0;         # video mode (docs/video-mode.md): 0 = normal, 1 = video (JPEG + posterise), 2 = video-low (half-res)
-var v_dirty = 0;            # set by the click thread, the render loop repaints the Video button
+var sw_dirty = 0;           # 1 when the scene size changed while the menu is CLOSED: the Detail readout repaints on open
+var video_mode = 0;         # video mode (docs/video-mode.md): 0 = normal, 1 = video (JPEG + posterise), 2 = video-low (half-res).
+                            # The control is the settings panel's Video row (the bar has no Video button any more).
 # settings menu (v1.5): state. The quality settings are the PROJECT's copy of what it last sent (`q`); the server keeps
 # them per session and applies them to the lossy video tiers.
 list col_lv = [32, 128, 256];       # posterise colour presets (the flat palette size, docs/protocol.md "Quality settings")
@@ -156,7 +156,7 @@ list det_lv = [480, 960];
 var det_i = 2;                      # index into det_lv (Full)
 var detail_manual = 0;              # 1 once the user picked a Detail size by hand (project-side note only: the server
                                     # detects a manual pick from the `x` event itself, no protocol field needed)
-list menu_label = ["Colours", "Quality", "Detail", "Zoom"];
+list menu_label = ["Colours", "Quality", "Detail", "Video", "Zoom"];
 var menu_open = 0;          # 1 while the settings panel is up
 var menu_dirty = 0;         # the panel is redrawn only when this is set (like the chrome bar)
 var menu_mx0 = 0;           # the panel's rectangle in SCENE px (clip window while the menu is open)
@@ -184,6 +184,13 @@ var ld_on = 0;              # 1 while st starts with "loading "
 var ld_pct = 0;             # percentage from "loading 40% ...", -1 = unknown (indeterminate)
 var ld_t = 0;               # timer() of the last redraw (0 = redraw now)
 var ld_tick = 0;            # animation phase
+# Demo mode (docs/demo-mode.md): a canned, self-contained tour for scratch.mit.edu, where the cloud variables
+# can never reach a companion server (Scratch's cloud is numeric-only). demo = 1 while the tour player owns the
+# screen; demo_frames / demo_url live in demo-frames.gs (generated by tools/demo/gen.mjs).
+var demo = 0;
+var demo_i = 0;             # the frame being shown (1-based index into demo_frames)
+var demo_go = 0;             # set by the click hat / the space key: advance the tour
+var demo_st = "";           # the fake page's URL shown in the field (the cloud variable `st` is never written)
 
 # ----------------------------------------------- events ------------------------------------------------
 proc push_event item, is_ack {
@@ -356,11 +363,7 @@ proc text_center y, str, sz {
 proc draw_button i {
     local lab = btn_label[$i];
     local fillc = C_BTN;
-    if $i == B_FULL {
-        # drawn together with B_SMALL by draw_switch
-    } elif $i == B_SMALL {
-        draw_switch;
-    } elif $i == B_FIELD {
+    if $i == B_FIELD {
         fill btn_x[$i], BTN_Y, btn_w[$i], BTN_H, C_FIELD;
         if st == 0 {
             lab = "connecting...";
@@ -381,23 +384,6 @@ proc draw_button i {
             }
         }
         text btn_x[$i] + 12, BTN_Y + 8, lab, 1, floor((btn_w[$i] - 24) / 8), 0;
-    } elif $i == B_VIDEO {
-        # Video toggle (docs/video-mode.md): the label shows the current mode; the pill is filled dark (like the active
-        # switch segment) while a lossy tier is on. One tap cycles normal -> video -> video-low -> normal (see video_toggle).
-        local lit = 0;
-        if video_mode == 1 {
-            lab = "Video";
-            fillc = C_ACTIVE;
-            lit = 1;
-        } elif video_mode == 2 {
-            lab = "Low";
-            fillc = C_ACTIVE;
-            lit = 1;
-        } else {
-            lab = "Normal";
-        }
-        fill btn_x[$i], BTN_Y, btn_w[$i], BTN_H, fillc;
-        text btn_x[$i] + (btn_w[$i] - length lab * 8) / 2, BTN_Y + 8, lab, 1, 20, lit;
     } else {
         fill btn_x[$i], BTN_Y, btn_w[$i], BTN_H, fillc;
         if $i == B_ZPCT {
@@ -484,26 +470,6 @@ proc draw_gear {
     pen_up;
 }
 
-# The two-segment switch [ Small | Full ]: one dark pill (outline), a light pill inside it, and the ACTIVE segment filled dark
-# with light text; the inactive one stays light with dark text. Active = Full when the requested scene is the base width.
-proc draw_switch {
-    local x0 = btn_x[B_SMALL];
-    local x1 = btn_x[B_FULL] + btn_w[B_FULL];
-    fill x0, BTN_Y, x1 - x0, BTN_H, C_ACTIVE;
-    fill x0 + 2, BTN_Y + 2, x1 - x0 - 4, BTN_H - 4, C_BTN;
-    local full = 0;
-    if scene_w == FULL_W {
-        full = 1;
-    }
-    if full == 1 {
-        fill btn_x[B_FULL], BTN_Y + 2, btn_w[B_FULL] - 2, BTN_H - 4, C_ACTIVE;
-    } else {
-        fill btn_x[B_SMALL] + 2, BTN_Y + 2, btn_w[B_SMALL] - 2, BTN_H - 4, C_ACTIVE;
-    }
-    text btn_x[B_SMALL] + (btn_w[B_SMALL] - 40) / 2, BTN_Y + 8, "Small", 1, 20, 1 - full;
-    text btn_x[B_FULL] + (btn_w[B_FULL] - 32) / 2 - 1, BTN_Y + 8, "Full", 1, 20, full;
-}
-
 # Loading indicator (docs/protocol.md "Status"): while st starts with "loading " a 4 px progress bar sits at the bottom of the
 # chrome bar (rows LOAD_Y .. LOAD_Y + LOAD_H - 1 = 42..45; strokes feather ~12% into the next row, and the page starts at row 48, so the
 # margin keeps every stroke away from it) and the URL field shows running dots. "loading 40% url" fills the bar to 40%, otherwise a LOAD_SEG wide segment runs left to
@@ -571,6 +537,74 @@ proc show_fallback twok {
     }
 }
 
+# ------------------------------------------ demo mode (docs/demo-mode.md) --------------------------------
+# On scratch.mit.edu ($tw_is_turbowarp = 0) the cloud variables cannot reach a companion server: Scratch's cloud is
+# 256-digit numeric variables on Scratch's own servers only, so browsing is impossible there. Instead of the old
+# "open in TurboWarp" screen the project plays a canned tour (demo-frames.gs, generated by tools/demo/gen.mjs with
+# the production encoder): each frame is decoded and drawn by the SAME draw_frame that renders live frames, and the
+# URL field shows the fake page's URL. Space or a click advances; the tour loops. The last screen is drawn in code
+# so it can carry the live link (tw_link). Everything here is inert in TurboWarp: the tour is entered only when
+# tw_ok == 0, or through the "demo" broadcast, which exists ONLY so the e2e test can force the tour inside TurboWarp
+# (tw_ok == 1 there) and screenshot it.
+proc demo_field {
+    # The URL field showing the fake page's URL: a copy of draw_button B_FIELD reading demo_st, so the demo never
+    # writes the cloud variable `st` (on scratch.mit.edu that write would go nowhere; keep the demo off the cloud).
+    fill btn_x[B_FIELD], BTN_Y, btn_w[B_FIELD], BTN_H, C_FIELD;
+    text btn_x[B_FIELD] + 12, BTN_Y + 8, demo_st, 1, floor((btn_w[B_FIELD] - 24) / 8), 0;
+}
+
+proc demo_wait {
+    # A click that landed while the previous frame was still drawing has already set demo_go: it counts now.
+    until demo_go == 1 {
+        wait 0.05;
+    }
+    demo_go = 0;
+}
+
+# The end card, drawn in code (a frame payload cannot contain the live link variable).
+proc demo_cta {
+    erase_all;
+    fill -60, 0, STAGE_W + 120, STAGE_H, C_FALLBACK;
+    text_center 210, "This was a recording.", 2;
+    text_center 280, "The real browser needs TurboWarp and a", 1;
+    text_center 306, "companion server on your computer.", 1;
+    text_center 356, "Open it in TurboWarp:", 1;
+    text_center 396, tw_link, 2;
+}
+
+proc demo_run {
+    demo = 1;
+    fallback = 1;       # also silences the main render loop's drawing: on the "demo" broadcast seam the loop runs
+                        # alongside (TurboWarp), and fallback = 1 keeps it off the screen (see mouse_poll / onflag)
+    set_scene DEMO_W;
+    cur_w = scene_w;
+    cur_h = scene_h;
+    cur_k = k;
+    mismatch_t = 0;
+    demo_i = 1;
+    forever {
+        demo_st = demo_url[demo_i];
+        fdata = demo_frames[demo_i];
+        draw_frame;     # a full frame with the clear flag: erase_all + draw_chrome + the whole page
+        demo_field;
+        demo_wait;
+        demo_i++;
+        if demo_i > length demo_frames {
+            demo_cta;
+            demo_wait;
+            demo_i = 1;     # the tour loops until the tab is closed
+        }
+    }
+}
+
+# Test-only seam (docs/demo-mode.md): the e2e runs in TurboWarp where $tw_is_turbowarp is true, so it triggers the
+# tour with vm.runtime.startHats("eventwhenbroadcastreceived", {NAME: "demo"}). Nothing else ever broadcasts "demo".
+on "demo" {
+    if tw_ok == 1 {
+        demo_run;
+    }
+}
+
 # Frame n lives in slot n mod RING_K (one cloud variable per slot). Copy it into fdata (strings are immutable: this is a
 # reference, not a copy of the digits). Every slot variable must be READ here or goboscript deletes it. Add a branch per slot
 # when RING_K grows (and a `cloud f<n>;` in stage.gs; the project may have at most 10 cloud variables: RING_K <= 7).
@@ -604,7 +638,7 @@ proc draw_frame {
             scene_w = fw;
             k = STAGE_W / fw;
             scene_h = floor((STAGE_H - BAR) / k);
-            sw_dirty = 1;
+            sw_dirty = 1;           # the Detail readout follows the adopted size (the menu repaints when open)
             local di = 1;       # the menu's Detail row follows the adopted size
             repeat length det_lv {
                 if det_lv[di] + 0 == fw {
@@ -725,7 +759,6 @@ onflag {
     zoom_dirty = 0;
     sw_dirty = 0;
     video_mode = 0;         # a restart goes back to normal mode (the server resets its own video mode on a restarted `h`)
-    v_dirty = 0;
     menu_open = 0;          # the settings panel starts closed; the quality settings go back to the v1.4 recipe
     menu_dirty = 0;
     colours_i = 3;          # 256 colours = full (no posterise in normal mode)
@@ -739,6 +772,8 @@ onflag {
     m_t = 0;
     press_t = -10;
     hat_pending = 0;
+    demo = 0;
+    demo_go = 0;
     ld_on = 0;
     ld_pct = -1;
     ld_t = 0;
@@ -749,6 +784,9 @@ onflag {
     cur_k = k;
     last = seq;                     # ignore a frame left over from an earlier run; the server answers our hello
     reset_timer;
+    if tw_ok == 0 {
+        demo_run;                   # scratch.mit.edu: the cloud cannot reach a server, so play the canned tour
+    }                               # (docs/demo-mode.md). demo_run never returns: the main loop below is TurboWarp-only.
     send_hello;
     forever {
         if seq != last {
@@ -843,14 +881,6 @@ onflag {
                 if zoom_dirty == 1 {
                     zoom_dirty = 0;
                     draw_button B_ZPCT;
-                }
-                if sw_dirty == 1 {
-                    sw_dirty = 0;
-                    draw_button B_SMALL;
-                }
-                if v_dirty == 1 {
-                    v_dirty = 0;
-                    draw_button B_VIDEO;
                 }
                 if menu_open == 1 and menu_dirty == 1 {
                     menu_dirty = 0;
@@ -999,9 +1029,10 @@ proc mouse_poll {
 
 # ------------------------------------------ settings menu (v1.5) -----------------------------------------
 # A panel drawn over the page area with the pen + the bitmap font (docs/protocol.md "Quality settings"). Rows of
-# "<label>  <value>  -  +": Colours (the posterise palette: 32 / 128 / 256), Quality (JPEG 40 / 70 / 85), Size (the
-# same Small | Full as the bar switch, sent through the same `x` event), Zoom (a readout only -- the control lives in
-# the bar and is not duplicated). A quality change sends `q,<colours>,<jpegQ>`; it costs the server one full redraw
+# "<label>  <value>  -  +": Colours (the posterise palette: 32 / 128 / 256), Quality (JPEG 40 / 70 / 85), Detail (the
+# scene size presets -- the old bar's Small | Full switch lives here now), Video (normal / video / video-low, the old
+# bar's Video button), Zoom (a readout only -- the control lives in the bar and is not duplicated). A quality change
+# sends `q,<colours>,<jpegQ>`; it costs the server one full redraw
 # (the picture on the canvas was posterised with the old levels). The panel is drawn ONLY when dirty, never per pass,
 # so it cannot slow the render loop; while it is open, a drawn frame marks it dirty again (the frame drew underneath).
 # Closing (the X, or the Set button again) needs a full frame to restore the page pixels the panel covered.
@@ -1027,7 +1058,7 @@ proc menu_hit ux, uy {
     }
 }
 
-# One row of the panel: "<label>  <value pill>  -  +". Zoom (k = 4) has no - / +.
+# One row of the panel: "<label>  <value pill>  -  +". Zoom (k = 5) has no - / +.
 proc menu_draw_row k {
     mry = MENU_Y + 48 + ($k - 1) * MENU_ROW;
     text MENU_X + MENU_LBL_X, mry + 10, menu_label[$k], 1, 20, 0;
@@ -1042,11 +1073,18 @@ proc menu_draw_row k {
         if det_lv[det_i] + 0 != FULL_W {
             v = "Small";
         }
+    } elif $k == 4 {
+        v = "Normal";
+        if video_mode == 1 {
+            v = "Video";
+        } elif video_mode == 2 {
+            v = "Low";
+        }
     } else {
         v = zoom_pct & "%";
     }
     text MENU_X + MENU_VAL_X + (130 - length v * 8) / 2, mry + 10, v, 1, 20, 0;
-    if $k < 4 {
+    if $k < 5 {
         fill MENU_X + MENU_MIN_X, mry, 36, 36, C_BTN;
         text MENU_X + MENU_MIN_X + (36 - 8) / 2, mry + 10, "-", 1, 4, 0;
         fill MENU_X + MENU_PLUS_X, mry, 36, 36, C_BTN;
@@ -1067,6 +1105,7 @@ proc draw_menu {
     menu_draw_row 2;
     menu_draw_row 3;
     menu_draw_row 4;
+    menu_draw_row 5;
 }
 
 # A press inside the panel (menu_hit first). Every action repaints the row (menu_dirty), so the press can land on the
@@ -1079,7 +1118,7 @@ proc menu_click ux, uy {
     } else {
         mry = MENU_Y + 48;
         local k = 1;
-        repeat 3 {
+        repeat 4 {
             if $uy >= mry and $uy < mry + 36 {
                 if $ux >= MENU_X + MENU_MIN_X and $ux < MENU_X + MENU_MIN_X + 36 {
                     menu_step k, 0 - 1;
@@ -1139,8 +1178,8 @@ proc menu_edit k {
 }
 
 # Step row `k` by `d` (+1 / -1) and send the setting. Rows 1 and 2 both re-send the WHOLE quality setting
-# (`q,<colours>,<jpegQ>`), which is one event, applied atomically server-side. Row 3 toggles Small | Full through
-# the same `x` path as the bar switch.
+# (`q,<colours>,<jpegQ>`), which is one event, applied atomically server-side. Row 3 steps the Detail (scene size)
+# presets through the same `x` path as before; row 4 steps the video mode through the same `v` path as before.
 proc menu_step k, d {
     if $k == 1 {
         local old_c = colours_i;
@@ -1168,9 +1207,9 @@ proc menu_step k, d {
             menu_send_q;
             menu_dirty = 1;
         }
-    } else {
-        # Detail: step through the scene-size presets (the same `x` path as the bar switch). The server's auto-adapt
-        # stops acting once the user has picked a Detail row by hand (docs/protocol.md "Quality settings").
+    } elif $k == 3 {
+        # Detail: step through the scene-size presets (the same `x` path as the old bar switch). The server's
+        # auto-adapt stops acting once the user has picked a Detail row by hand (docs/protocol.md "Quality settings").
         detail_manual = 1;
         local old_i = det_i;
         det_i += $d;
@@ -1182,10 +1221,20 @@ proc menu_step k, d {
         }
         if det_i != old_i {
             set_scene det_lv[det_i] + 0;
-            sw_dirty = 1;           # the bar switch reflects the scene we just asked for
             menu_dirty = 1;
             send_event "x," & scene_w & "," & scene_h & "," & last;
         }
+    } elif $k == 4 {
+        # Video (docs/video-mode.md): the - / + both cycle one way through normal -> video -> video-low -> normal,
+        # wrapping at the ends -- the same single button the bar used to have, just stepped from a panel row.
+        local m = video_mode + $d;
+        if m > 2 {
+            m = 0;
+        }
+        if m < 0 {
+            m = 2;
+        }
+        video_set m;
     }
 }
 
@@ -1238,27 +1287,6 @@ proc bar_click ux {
             zoom_to ZOOM_100;
         }
     }
-    # Small | Full: clicking the ACTIVE segment does nothing at all; the other one switches (and sends `x`).
-    # A manual pick here is a Detail choice too: the server's auto-adapt stands down (docs/protocol.md).
-    if hit == B_SMALL {
-        if scene_w == FULL_W {
-            detail_manual = 1;
-            set_scene SMALL_W;
-            sw_dirty = 1;
-            send_event "x," & scene_w & "," & scene_h & "," & last;
-        }
-    }
-    if hit == B_FULL {
-        if scene_w != FULL_W {
-            detail_manual = 1;
-            set_scene FULL_W;
-            sw_dirty = 1;
-            send_event "x," & scene_w & "," & scene_h & "," & last;
-        }
-    }
-    if hit == B_VIDEO {
-        video_toggle;
-    }
     if hit == B_GEAR {
         # The settings panel (docs/protocol.md "Quality settings"): the Set button toggles it over the page area.
         if menu_open == 1 {
@@ -1270,37 +1298,34 @@ proc bar_click ux {
     }
 }
 
-# Video mode toggle (docs/video-mode.md, protocol v1.4): one tap cycles normal -> video -> video-low -> normal and sends
-# `v,<mode>`. mode 1 (video) keeps the CURRENT scene size (only the capture changes). mode 2 (video-low) draws a
-# HALF-RESOLUTION scene, which is exactly the Small resolution: it reuses the existing `x` path (set_scene + `x`), so
-# there is no second scaling path on the server. Leaving video-low restores Full. The mode is sent FIRST, then the size,
-# so the server updates its capture format before it resyncs the full frame at the new size.
-proc video_toggle {
-    if video_mode == 0 {
-        video_mode = 1;         # normal -> video: SAME scene size, just JPEG + posterise
-        send_event "v,1";
-    } elif video_mode == 1 {
-        video_mode = 2;         # video -> video-low: switch to the Small (half-res) scene
-        send_event "v,2";
+# Video mode (docs/video-mode.md, protocol v1.4): the settings panel's Video row steps through
+# normal -> video -> video-low -> normal (either direction) and sends `v,<mode>`. mode 1 (video) keeps the CURRENT
+# scene size (only the capture changes). mode 2 (video-low) draws a HALF-RESOLUTION scene, which is exactly the Small
+# resolution: it reuses the existing `x` path (set_scene + `x`), so there is no second scaling path on the server.
+# Leaving video-low restores Full. The mode is sent FIRST, then the size, so the server updates its capture format
+# before it resyncs the full frame at the new size. The panel repaints the readout (menu_dirty).
+proc video_set m {
+    send_event "v," & $m;
+    video_mode = $m;
+    if $m == 2 {
         if scene_w != SMALL_W {
             set_scene SMALL_W;
             send_event "x," & scene_w & "," & scene_h & "," & last;
         }
-    } else {
-        video_mode = 0;         # video-low -> normal: back to Full resolution
-        send_event "v,0";
+    } elif $m == 0 {
         if scene_w != FULL_W {
             set_scene FULL_W;
             send_event "x," & scene_w & "," & scene_h & "," & last;
         }
     }
-    sw_dirty = 1;               # the Small | Full switch reflects the scene we just asked for
-    v_dirty = 1;
+    menu_dirty = 1;
 }
 
 # Page clicks are normally sent by mouse_poll (d + u); this hat only notes them for the case the poll missed them.
 on "click" {
-    if fallback == 0 {
+    if demo == 1 {
+        demo_go = 1;        # demo mode: any click advances the tour (docs/demo-mode.md)
+    } elif fallback == 0 {
         if STAGE_H / 2 - mouse_y() < BAR {
             bar_click mouse_x() + STAGE_W / 2;
         } else {
@@ -1417,7 +1442,11 @@ proc key_poll {
 }
 
 proc on_key name, upper {
-    if fallback == 0 {
+    if demo == 1 {
+        if $name == "space" {
+            demo_go = 1;    # demo mode: space advances the tour (docs/demo-mode.md)
+        }
+    } elif fallback == 0 {
         if key_pressed("control") {
             key_mark $name, 2;      # ignored on purpose, and the poll must not send kd / ku for it later
         } elif $name == "up arrow" {

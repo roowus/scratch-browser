@@ -9,6 +9,8 @@
 //        SCREENCAST_MIN_MS (default 0; with SCREENCAST=1 take frames at most this often, 33 = 30 per second; caps the CPU an endless animation costs),
 //        WS_DEFLATE=1 (permessage-deflate towards the browser, 3.4x fewer bytes for pixel frames; level 1, 1 KB window, at most 2 compressions at a time),
 //        VIDEO_AUTO (REMOVED: quality is the user's choice only -- the Video button and the settings menu; see docs/video-mode.md),
+//        CLAIMS=1 (host it for strangers: a /claim page hands out personal /play/<token> links and only tokened
+//        connections get a session; CLAIM_TTL_HOURS 2, CLAIM_GRACE_SECONDS 60, CLAIM_RESERVE 0 -- docs/claiming.md),
 //        HEAP_MB (default 1536, 0 = off): the per-page JS heap budget in MB. The page's V8 cap is 1.25x this; the watchdog
 //        closes the session gracefully when the heap passes it. Raise for media (YouTube grows past 768 MB in a long watch),
 //        size MAX_SESSIONS to the container: ~MAX_SESSIONS x (1.25 x HEAP_MB + ~0.7 GB), see server/src/session.js heapMb()),
@@ -22,6 +24,7 @@
 
 import { fileURLToPath } from 'node:url';
 import { startCloudServer } from './cloud.js';
+import { admitConnection, createClaimHandler, createClaimStore } from './claim.js';
 import { LiveSession } from './live.js';
 import { createPlayerHandler } from './player.js';
 import { BrowserSession, closeBrowser, heapMb } from './session.js';
@@ -46,6 +49,18 @@ const benchFile = process.env.BENCH_FILE ?? fileURLToPath(new URL('../../player/
 // Optional browser-audio side channel (docs/audio-impl.md): OFF by default, AUDIO=1 to enable.
 const audioEnabled = process.env.AUDIO === '1';
 const audioPort = Number(process.env.AUDIO_PORT ?? port + 1);
+// The claim-a-slot gate (docs/claiming.md): OFF by default (local/SSH use, no tokens needed).
+// CLAIMS=1 turns the server into the public website: /claim hands out personal /play/<token>
+// links and only tokened connections get a session.
+const claimsEnabled = process.env.CLAIMS === '1';
+const claimStore = claimsEnabled
+  ? createClaimStore({
+      capacity: Math.max(0, maxSessions - Number(process.env.CLAIM_RESERVE ?? 0)),
+      ttlMs: Number(process.env.CLAIM_TTL_HOURS ?? 2) * 3_600_000,
+      graceMs: Number(process.env.CLAIM_GRACE_SECONDS ?? 60) * 1000,
+    })
+  : null;
+if (claimStore && claimStore.capacity === 0) console.log('WARNING: CLAIM_RESERVE ate every slot, so nobody can claim a session');
 
 let active = 0;
 // AUDIO=1: capture each session's page audio and serve it on its own port (server/src/audio.js,
@@ -55,8 +70,12 @@ const server = await startCloudServer({
   port,
   host,
   perMessageDeflate,
-  httpHandler: createPlayerHandler(playerFile, benchFile),
+  httpHandler: claimStore
+    ? createClaimHandler({ store: claimStore, fallback: createPlayerHandler(playerFile, benchFile), playerFile, log: (m) => console.log(`[claim] ${m}`) })
+    : createPlayerHandler(playerFile, benchFile),
   onConnection: (conn) => {
+    // CLAIMS=1: only connections carrying a valid, unspent claim token get this far (docs/claiming.md).
+    if (claimStore && !admitConnection(claimStore, conn, { log: (m) => console.log(m) })) return;
     if (active >= maxSessions) {
       // Say WHY before closing: the project shows `st` in its URL field, so a refused client sees "server full" instead of
       // staring at "waiting for the browser server" forever. 4003 = "overloaded": the Scratch/TurboWarp client does not retry.
@@ -84,6 +103,10 @@ const server = await startCloudServer({
 });
 console.log(`scratch-browser server listening on ${host}:${server.port}  (max ${maxSessions} sessions, start page ${startUrl})`);
 console.log(`  capture: ${screencast ? 'screencast (pushed frames)' : 'polling + screenshots'}, websocket compression: ${perMessageDeflate ? 'on' : 'off'}`);
+if (claimStore) {
+  console.log(`  claim gate: ON - visitors claim a session at http://${host === '0.0.0.0' ? '<this-machine>' : host}:${server.port}/claim`);
+  console.log(`    slots for claiming: ${claimStore.capacity} of ${maxSessions} (CLAIM_RESERVE), token TTL ${Math.round(Number(process.env.CLAIM_TTL_HOURS ?? 2))} h, reload grace ${Number(process.env.CLAIM_GRACE_SECONDS ?? 60)} s`);
+}
 if (audio) console.log(`  audio side channel: ws://${host}:${audio.port}/audio (AUDIO=1, docs/audio-impl.md)`);
 console.log(`  page heap: ${heapMb() > 0 ? `${heapMb()} MB budget (V8 cap ${Math.round(heapMb() * 1.25)} MB)` : 'unlimited'} per session (HEAP_MB)`);
 console.log(`  player page:  http://${host === '0.0.0.0' ? '<this-machine>' : host}:${server.port}/`);

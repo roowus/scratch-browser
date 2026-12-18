@@ -8,7 +8,7 @@ import { WebSocket } from 'ws';
 import { startCloudServer } from '../src/cloud.js';
 import { LiveSession } from '../src/live.js';
 import { applyFrame, decodeFrame, rasterise } from '../src/refdecode.js';
-import { posterise, VIDEO_MODE } from '../src/qm.js';
+import { levelsForCount, posterise, VIDEO_MODE } from '../src/qm.js';
 import { diffToRuns } from '../src/diff.js';
 import { encodeFrames } from '../src/codec.js';
 
@@ -156,16 +156,16 @@ test('in video mode the transform runs before the diff and `sent` stores the pos
   t.send('a,99999', 'v,1'); // ack everything and switch
   await t.until(() => t.live().videoMode === VIDEO_MODE.VIDEO && t.frames.length > before && t.frames.at(-1).flags & 1, 4000);
   const full = t.frames.at(-1);
-  // the full frame reproduces the posterised picture, not the raw one
-  assert.deepEqual([...applyFrame(decodeFrame(full.payload), null)], [...posterise(t.fake.img, W, H)]);
-  assert.deepEqual([...t.live().sent], [...posterise(t.fake.img, W, H)], 'sent is the transformed picture');
+  // the full frame reproduces the posterised picture, not the raw one (the session default is 256 colours -> [6,5,5])
+  assert.deepEqual([...applyFrame(decodeFrame(full.payload), null)], [...posterise(t.fake.img, W, H, levelsForCount(256).levels)]);
+  assert.deepEqual([...t.live().sent], [...posterise(t.fake.img, W, H, levelsForCount(256).levels)], 'sent is the transformed picture');
   // a change now diffs against the transformed `sent` and still lands exactly on the posterised picture
   const n = t.frames.length;
   t.send('a,99999');
   t.fake.noise(); // a whole new heavy picture
   t.fake.emit('dirty');
   await t.until(() => t.frames.length > n);
-  assert.deepEqual(screenOf(t.frames), posterise(t.fake.img, W, H), 'the project ends on exactly the transformed picture');
+  assert.deepEqual(screenOf(t.frames), posterise(t.fake.img, W, H, levelsForCount(256).levels), 'the project ends on exactly the transformed picture');
 });
 
 test('the transform-then-diff round trip is exact: rasterise(decode(encode(diff(sent, transformed)))) == transformed', async (ctx) => {

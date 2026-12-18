@@ -25,8 +25,9 @@ const STAGE_H = 720;
 const MAE_LIMIT = 3; // mean abs error per channel (0..255) accepted in the page area
 
 
-// ---- chrome bar geometry (keep in sync with btn_x / btn_w in scratch/browser/main.gs; docs/project-ui.md)
-const BTN = { back: [6, 32], fwd: [42, 32], reload: [78, 32], field: [116, 392], type: [512, 52], zout: [568, 32], zpct: [604, 52], zin: [660, 32], small: [696, 52], full: [752, 52], video: [808, 62], gear: [874, 60] };
+// ---- chrome bar geometry (keep in sync with btn_x / btn_w in scratch/browser/main.gs; docs/project-ui.md).
+// There is no Small | Full switch and no Video button any more: both live in the settings panel (Detail / Video rows).
+const BTN = { back: [6, 32], fwd: [42, 32], reload: [78, 32], field: [116, 578], type: [702, 52], zout: [760, 32], zpct: [796, 52], zin: [852, 32], gear: [890, 60] };
 const cx = (name) => BTN[name][0] + BTN[name][1] / 2; // centre of a button, stage px
 const LOAD_Y = 42; // loading bar rows 42..45
 const px = (stage, x, y) => [...stage.data.subarray((y * STAGE_W + x) * 3, (y * STAGE_W + x) * 3 + 3)];
@@ -37,6 +38,8 @@ const region = (stage, x0, y0, w, h) => {
   return out;
 };
 const barStrip = (stage) => region(stage, 0, LOAD_Y - 1, STAGE_W, 6); // the loading bar and its margin
+// ---- settings panel geometry (keep in sync with MENU_* in scratch/browser/main.gs); rows are 36 high
+const MENU = { x: 270, y: 120, w: 420, minus: [270 + 300 + 18, 0], plus: [270 + 344 + 18, 0], rowY: (k) => 120 + 48 + (k - 1) * 44 };
 const C_BAR = 0xd0d4da;
 const C_BTN = 0xf4f5f7;
 const C_ACTIVE = 0x2b2f36;
@@ -502,20 +505,17 @@ describe('with a server', () => {
     assert.equal(server.mouse.down, false);
   });
 
-  test('the Small | Full switch draws Full as the active segment in full mode', async () => {
+  test('the bar has no Small | Full switch and no Video button any more (they live in the settings panel)', async () => {
     await sleep(300);
     const stage = await readStage(player.canvas);
-    assert.ok(near(px(stage, cx('full'), 12), C_ACTIVE), `Full segment should be dark: ${px(stage, cx('full'), 12)}`);
-    assert.ok(near(px(stage, cx('small'), 12), C_BTN), `Small segment should be light: ${px(stage, cx('small'), 12)}`);
-    // light text on the dark segment, dark text on the light one
-    const count = (x0, y0, w, h, pred) => {
-      let n = 0;
-      for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) if (pred(px(stage, x, y))) n++;
-      return n;
-    };
-    assert.ok(count(BTN.full[0], 14, BTN.full[1], 20, (p) => p[0] > 200 && p[1] > 200) > 20, 'active segment has light text');
-    assert.ok(count(BTN.small[0], 14, BTN.small[1], 20, (p) => p[0] < 90) > 20, 'inactive segment has dark text');
-    save('bar-full.png', (await readStage(player.canvas)).png);
+    save('bar-full.png', stage.png);
+    // where the switch and the Video button used to be (696..870) the bar is plain bar colour now
+    for (const x of [700, 740, 800, 860]) {
+      assert.ok(near(px(stage, x, 12), C_BAR) && near(px(stage, x, 36), C_BAR), `no button at x = ${x}: ${px(stage, x, 12)}`);
+    }
+    // ...and the zoom group and gear are where the layout lists say
+    assert.ok(near(px(stage, cx('zpct'), 24), C_BTN), `zoom readout pill: ${px(stage, cx('zpct'), 24)}`);
+    assert.ok(near(px(stage, cx('gear'), 24), C_BTN), `gear pill: ${px(stage, cx('gear'), 24)}`);
   });
 
   test('the reload button shows a drawn circular-arrow icon (not the letter R)', async () => {
@@ -538,18 +538,6 @@ describe('with a server', () => {
     console.log(`reload icon: ${dark} dark pixels (${left} left / ${right} right of centre)`);
     assert.ok(dark >= 40, `the icon is drawn (${dark} dark pixels)`);
     assert.ok(left >= 10 && right >= 10, 'ink on both sides of the centre (a ring, not a stroke)');
-  });
-
-  test('clicking the ACTIVE segment (Full, in full mode) does nothing: no event, no repaint', async () => {
-    const before = await readStage(player.canvas);
-    server.cursor = server.events.length;
-    const seq0 = server.seq;
-    await player.page.mouse.click(box.x + cx('full'), box.y + 24);
-    await sleep(800);
-    assert.deepEqual(server.eventsSince(server.cursor).map((e) => e.raw), [], 'no event at all');
-    assert.equal(server.seq, seq0, 'no new frame');
-    const after = await readStage(player.canvas);
-    assert.equal(Buffer.compare(before.data, after.data), 0, 'the stage is pixel-identical');
   });
 
   test('zoom buttons send z with the right levels and the readout follows; the percent resets to 100', async () => {
@@ -672,12 +660,18 @@ describe('with a server', () => {
     assert.equal(Number(x.args[2]), skipTo, 'x tells the server how far the project got (`last`)');
   });
 
-  test('small-screen mode: x event, then a 480x336 scene is drawn at 2x', async () => {
+  test('small-screen mode: the Detail row sends the x event, then a 480x336 scene is drawn at 2x', async () => {
     server.cursor = server.events.length;
-    await player.page.mouse.click(box.x + cx('small'), box.y + 24); // the "Small" segment
+    await player.page.mouse.click(box.x + cx('gear'), box.y + 24); // open the settings panel
+    await sleep(300);
+    await player.page.mouse.click(box.x + MENU.minus[0], box.y + MENU.rowY(3) + 18); // Detail: Full -> Small
     const x = await server.nextEvent((e) => e.type === 'x');
     assert.deepEqual(x.args.slice(0, 2), ['480', '336']);
     await server.waitFor(() => server.sentFrames.at(-1).clear && server.viewport.W === 480, 10000, 'full frame');
+    await server.waitFor(() => server.acked >= server.seq, 20000, 'ack');
+    await sleep(300);
+    await player.page.mouse.click(box.x + MENU.x + MENU.w - 36 + 14, box.y + MENU.y + 20); // close the panel (a full frame restores the page)
+    await server.waitFor(() => server.sentFrames.at(-1).clear, 10000, 'restoring full frame at 480');
     await server.waitFor(() => server.acked >= server.seq, 20000, 'ack');
     await sleep(400);
     const stage = await readStage(player.canvas);
@@ -715,23 +709,11 @@ describe('with a server', () => {
     await input.waitFor({ state: 'visible', timeout: 8000 });
     await player.page.keyboard.press('Enter'); // close the prompt (empty)
     await input.waitFor({ state: 'hidden', timeout: 5000 });
-    await player.page.mouse.click(box.x + cx('full'), box.y + 24); // the inactive segment switches
-    const x = await server.nextEvent((e) => e.type === 'x', 8000);
-    assert.deepEqual(x.args.slice(0, 2), ['960', '672'], 'Full switch');
-    await server.waitFor(() => server.acked >= server.seq && server.viewport.W === 960, 20000, 'full frame');
-    await sleep(400);
-    await player.page.mouse.click(box.x + cx('small'), box.y + 24); // and back to small for the tests below
-    const x2 = await server.nextEvent((e) => e.type === 'x' && e.args[0] === '480', 8000);
-    assert.ok(x2);
-    await server.waitFor(() => server.acked >= server.seq && server.viewport.W === 480, 20000, 'small frame');
-    await sleep(400);
   });
 
-  test('small mode: the switch shows Small as active, drag coordinates use k = 2, hover works', async () => {
+  test('small mode: drag coordinates use k = 2, hover works', async () => {
     const stage = await readStage(player.canvas);
     save('bar-small.png', stage.png);
-    assert.ok(near(px(stage, cx('small'), 12), C_ACTIVE), `Small segment should be dark: ${px(stage, cx('small'), 12)}`);
-    assert.ok(near(px(stage, cx('full'), 12), C_BTN), `Full segment should be light: ${px(stage, cx('full'), 12)}`);
     // drag at k = 2: stage (200,300) -> (420,372)  =>  scene (100,126) -> (210,162)
     await player.page.mouse.move(box.x + 200, box.y + 300);
     await sleep(200);
@@ -762,36 +744,6 @@ describe('with a server', () => {
     await player.page.mouse.move(box.x + 606, box.y + 401);
     await sleep(300);
     assert.deepEqual(server.eventsSince(server.cursor, 'm').at(-1).args, ['303', String(Math.floor((401 - BAR) / 2))]);
-  });
-
-  test('clicking the ACTIVE segment (Small, in small mode) does nothing; Full switches back and Small forth again', async () => {
-    const before = await readStage(player.canvas);
-    server.cursor = server.events.length;
-    const seq0 = server.seq;
-    await player.page.mouse.click(box.x + cx('small'), box.y + 24);
-    await sleep(800);
-    assert.deepEqual(server.eventsSince(server.cursor).map((e) => e.raw), [], 'no event at all');
-    assert.equal(server.seq, seq0, 'no new frame');
-    assert.equal(Buffer.compare(before.data, (await readStage(player.canvas)).data), 0, 'no repaint');
-    // the inactive segment switches
-    await player.page.mouse.click(box.x + cx('full'), box.y + 24);
-    const x1 = await server.nextEvent((e) => e.type === 'x');
-    assert.deepEqual(x1.args.slice(0, 2), ['960', '672']);
-    await server.waitFor(() => server.sentFrames.at(-1).clear && server.viewport.W === 960, 10000, 'full frame');
-    await server.waitFor(() => server.acked >= server.seq, 20000, 'ack');
-    await sleep(400);
-    let stage = await readStage(player.canvas);
-    assert.ok(near(px(stage, cx('full'), 12), C_ACTIVE) && near(px(stage, cx('small'), 12), C_BTN), 'Full is active again');
-    const st = diffStats(pageArea(stage), makeScene(960, 672));
-    assert.ok(st.mae < MAE_LIMIT, `full-size picture again, MAE ${st.mae}`);
-    await player.page.mouse.click(box.x + cx('small'), box.y + 24);
-    const x2 = await server.nextEvent((e) => e.type === 'x' && e.args[0] === '480');
-    assert.deepEqual(x2.args.slice(0, 2), ['480', '336']);
-    await server.waitFor(() => server.sentFrames.at(-1).clear && server.viewport.W === 480, 10000, 'full frame');
-    await server.waitFor(() => server.acked >= server.seq, 20000, 'ack');
-    await sleep(400);
-    stage = await readStage(player.canvas);
-    assert.ok(near(px(stage, cx('small'), 12), C_ACTIVE) && near(px(stage, cx('full'), 12), C_BTN), 'Small is active again');
   });
 
   test('zoom does not change the scene px of a click, and the click at stage x = 0 (leftmost column) still produces d/u', async () => {
@@ -840,40 +792,49 @@ describe('with a server', () => {
     assert.equal(server.events.slice(server.cursor).filter((e) => e.type === 'x').length, 0, 'no more requests once the size is right');
   });
 
-  test('the Video toggle cycles normal -> video -> video-low -> normal: sends v,<mode>; video keeps the scene size, video-low is half-res, normal restores Full', async () => {
-    // the project is in Small (480x336) from the tests above; the button shows "Normal" (light pill)
-    const label = async () => region(await readStage(player.canvas), BTN.video[0], 8, BTN.video[1], 32);
-    const pill = async () => px(await readStage(player.canvas), cx('video'), 12);
-    const tap = () => player.page.mouse.click(box.x + cx('video'), box.y + 24);
-    const normalLbl = await label();
-    assert.ok(near(await pill(), C_BTN), 'Normal is the light pill');
-    // tap 1: normal -> video (v,1); the scene size is UNCHANGED (still Small): no x
+  test('the Video ROW cycles normal -> video -> video-low -> normal: sends v,<mode>; video keeps the scene size, video-low is half-res, normal restores Full', async () => {
+    // the project is in Small (480x336) from the tests above; the panel row reads "Normal"
+    const openMenu = async () => {
+      await player.page.mouse.click(box.x + cx('gear'), box.y + 24);
+      await sleep(300);
+    };
+    const closeMenu = async () => {
+      await player.page.mouse.click(box.x + MENU.x + MENU.w - 36 + 14, box.y + MENU.y + 20);
+      await sleep(500);
+    };
+    const step = () => player.page.mouse.click(box.x + MENU.plus[0], box.y + MENU.rowY(4) + 18);
+    const readout = async () => region(await readStage(player.canvas), MENU.x + 130, MENU.rowY(4), 130, 36);
+    await openMenu();
+    let r0 = await readout();
+    // step 1: normal -> video (v,1); the scene size is UNCHANGED (still Small): no x
     server.cursor = server.events.length;
-    await tap();
-    assert.deepEqual((await server.nextEvent((e) => e.type === 'v')).args, ['1']);
-    await sleep(500);
+    await step();
+    assert.deepEqual((await server.nextEvent((e) => e.type === 'v', 8000)).args, ['1']);
+    await sleep(400);
     assert.equal(server.eventsSince(server.cursor, 'x').length, 0, 'video keeps the scene size (no x)');
     assert.equal(server.viewport.W, 480, 'still Small');
-    assert.ok(near(await pill(), C_ACTIVE), 'Video is the filled pill');
-    const videoLbl = await label();
-    assert.ok(diffStats(normalLbl, videoLbl).mae > 0.3, 'the label changed from Normal');
-    // tap 2: video -> video-low (v,2); already half-res, so still no x
+    const videoLbl = await readout();
+    assert.ok(diffStats(r0, videoLbl).mae > 1, 'the readout changed from Normal');
+    // step 2: video -> video-low (v,2); already half-res, so still no x
     server.cursor = server.events.length;
-    await tap();
-    assert.deepEqual((await server.nextEvent((e) => e.type === 'v')).args, ['2']);
+    await step();
+    assert.deepEqual((await server.nextEvent((e) => e.type === 'v', 8000)).args, ['2']);
     await sleep(400);
     assert.equal(server.eventsSince(server.cursor, 'x').length, 0, 'already half-res');
-    assert.ok(diffStats(videoLbl, await label()).mae > 0.3, 'the label changed from Video to Low');
-    // tap 3: video-low -> normal (v,0 + x,960,672; Full resolution restored)
+    assert.ok(diffStats(videoLbl, await readout()).mae > 1, 'the readout changed from Video to Low');
+    // step 3: video-low -> normal (v,0 + x,960,672; Full resolution restored)
     server.cursor = server.events.length;
-    await tap();
-    assert.deepEqual((await server.nextEvent((e) => e.type === 'v')).args, ['0']);
+    await step();
+    assert.deepEqual((await server.nextEvent((e) => e.type === 'v', 8000)).args, ['0']);
     assert.deepEqual((await server.nextEvent((e) => e.type === 'x')).args.slice(0, 2), ['960', '672'], 'normal restores Full');
     await server.waitFor(() => server.sentFrames.at(-1).clear && server.viewport.W === 960, 10000, 'full frame');
     await server.waitFor(() => server.acked >= server.seq, 20000, 'ack');
     await sleep(400);
-    assert.ok(near(await pill(), C_BTN), 'back to the light Normal pill');
-    assert.ok(diffStats(pageArea(await readStage(player.canvas)), makeScene(960, 672)).mae < MAE_LIMIT, 'the Full picture is drawn');
+    r0 = await readout();
+    assert.ok(diffStats(r0, videoLbl).mae > 1, 'the readout is back to Normal');
+    await closeMenu(); // the panel closes with a resync; the Full picture is drawn
+    const s = await readStage(player.canvas);
+    assert.ok(diffStats(pageArea(s), makeScene(960, 672)).mae < MAE_LIMIT, 'the Full picture is drawn');
   });
 
   test('no page errors', () => {
@@ -1168,14 +1129,14 @@ describe('settings menu (v1.5: quality, detail, zoom readout)', () => {
     await sleep(300);
   });
 
-  test('the Zoom readout mirrors the bar zoom control without duplicating it', async () => {
+  test('the Zoom readout mirrors the bar zoom control without duplicating it (and the Video row above it does not leak)', async () => {
     await clickAt(cx('gear'), 24); // open the panel
     await sleep(300);
     server.cursor = server.events.length;
-    await clickAt(MINUS[0], rowY(4) + 18); // a press on the Zoom row (no steppers drawn): must do nothing
+    await clickAt(MINUS[0], rowY(5) + 18); // a press on the Zoom row (no steppers drawn): must do nothing
     await sleep(300);
-    assert.equal(server.eventsSince(server.cursor, 'q', 'd', 'u').length, 0, 'the Zoom row is a readout only');
-    const val = async () => region(await stage(), MX + 130, rowY(4), 130, 36);
+    assert.equal(server.eventsSince(server.cursor, 'q', 'v', 'd', 'u').length, 0, 'the Zoom row is a readout only');
+    const val = async () => region(await stage(), MX + 130, rowY(5), 130, 36);
     const v0 = await val();
     await clickAt(cx('zin'), 24); // the BAR zoom + (the menu is still open)
     await sleep(500);
@@ -1203,6 +1164,77 @@ describe('settings menu (v1.5: quality, detail, zoom readout)', () => {
     assert.ok(!near(px(s, 480, MY + 20), C_ACTIVE), 'the panel is gone');
     const st = diffStats(pageArea(s), makeScene(960, 672));
     assert.ok(st.mae < MAE_LIMIT, `the page is back under the panel, MAE ${st.mae}`);
+  });
+});
+
+describe('demo mode forced in TurboWarp (docs/demo-mode.md: the "demo" broadcast test seam)', () => {
+  // The e2e runs IN TurboWarp, so $tw_is_turbowarp is true and the tour (which replaces the fallback screen on
+  // scratch.mit.edu) never plays on its own. The project exposes ONE test seam: a "demo" broadcast that starts
+  // the tour. Nothing in the project ever broadcasts it. The server is DEAD here (port 1), like scratch.mit.edu
+  // is dead for the browser: no frame can arrive while the tour plays.
+  let player;
+  let box0;
+  before(async () => {
+    player = await openPlayer(browser, sb3, 1);
+    box0 = await player.canvas.boundingBox();
+    const hasVm = await player.page.evaluate(() => typeof window.vm !== 'undefined' && !!window.vm?.runtime);
+    assert.ok(hasVm, 'the TurboWarp player exposes window.vm (the seam needs it)');
+    // startHats matches HAT FIELDS: the broadcast hat's field is BROADCAST_OPTION (its .value is the message name)
+    await player.page.evaluate(() => window.vm.runtime.startHats('event_whenbroadcastreceived', { BROADCAST_OPTION: 'demo' }));
+    await sleep(2500); // drawing one 240x168 frame at k = 4 takes a while (thousands of pen strokes)
+  });
+  after(async () => {
+    await player?.context.close();
+  });
+
+  const inkPct = (stage) => {
+    let n = 0;
+    const area = pageArea(stage);
+    for (let p = 0; p < area.length; p += 3) if (area[p] < 200 || area[p + 1] < 200) n++;
+    return (100 * n) / (area.length / 3);
+  };
+
+  test('the first tour frame fills the page area with a drawn page and the field shows the fake URL', async () => {
+    const stage = await readStage(player.canvas);
+    save('demo-frame1.png', stage.png);
+    const ink = inkPct(stage);
+    console.log(`demo frame 1: ink ${ink.toFixed(1)}% of the page area`);
+    assert.ok(ink > 2, `the page area has content (${ink.toFixed(1)}% ink)`);
+    // the URL field carries text that is NOT "connecting..." (dark pixels inside the field pill)
+    const field = region(stage, BTN.field[0], 8, BTN.field[1], 32);
+    let dark = 0;
+    for (let p = 0; p < field.length; p += 3) if (field[p] < 120) dark++;
+    assert.ok(dark > 50, `the field shows the fake URL (${dark} dark pixels)`);
+  });
+
+  test('space advances the tour and every frame differs; the last screen is the call to action', async () => {
+    const frames = [];
+    for (let i = 0; i < 4; i++) {
+      await player.page.keyboard.press('Space', { delay: 60 });
+      await sleep(2200);
+      frames.push(await readStage(player.canvas));
+      save(`demo-frame${i + 1}.png`, frames.at(-1).png);
+      if (i > 0) {
+        const st = diffStats(pageArea(frames[i - 1]), pageArea(frames[i]));
+        assert.ok(st.mae > 1, `frame ${i + 1} differs from frame ${i} (mae ${st.mae.toFixed(2)})`);
+      }
+      assert.ok(inkPct(frames.at(-1)) > 2, `frame ${i + 1} has content`);
+    }
+    // one more advance leaves the tour: the CTA screen (drawn in code, mostly white with the live link)
+    await player.page.keyboard.press('Space', { delay: 60 });
+    await sleep(1200);
+    const cta = await readStage(player.canvas);
+    save('demo-cta.png', cta.png);
+    assert.ok(inkPct(cta) < 1, `the CTA screen is mostly white (${inkPct(cta).toFixed(2)}% ink)`);
+    let dark = 0;
+    for (let y = 150; y < 450; y++) for (let x = 100; x < 860; x++) if (cta.data[(y * STAGE_W + x) * 3] < 100) dark++;
+    assert.ok(dark > 500, `the CTA text is drawn (${dark} dark pixels)`);
+    // a click restarts the tour at frame 1
+    await player.page.mouse.click(box0.x + 480, box0.y + 360);
+    await sleep(2500);
+    const again = await readStage(player.canvas);
+    save('demo-restarted.png', again.png);
+    assert.ok(diffStats(pageArea(cta), pageArea(again)).mae > 1, 'a click after the CTA restarts the tour');
   });
 });
 

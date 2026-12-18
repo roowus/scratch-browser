@@ -10,9 +10,15 @@ import fs from 'node:fs';
 export const CLOUD_PLACEHOLDER = '"ws://__CLOUD_HOST__"';
 export const CLOUD_EXPRESSION = '((location.protocol === "https:" ? "wss://" : "ws://") + location.host)';
 
-export function renderPlayer(html) {
+/**
+ * `token` (optional, docs/claiming.md): a claim token from the website. With one, the page's cloud
+ * connection carries it as a query parameter -- `wss://host/?t=<token>` -- which is how the server
+ * ties the WebSocket back to the slot the visitor claimed.
+ */
+export function renderPlayer(html, token = '') {
   if (!html.includes(CLOUD_PLACEHOLDER)) throw new Error('player page was not packaged with --cloud ws://__CLOUD_HOST__');
-  return html.replace(CLOUD_PLACEHOLDER, CLOUD_EXPRESSION);
+  const withToken = token ? ` + "/?t=${encodeURIComponent(token)}"` : '';
+  return html.replace(CLOUD_PLACEHOLDER, CLOUD_EXPRESSION + withToken);
 }
 
 export const BENCH_PATHS = new Set(['/bench', '/bench/', '/bench.html']);
