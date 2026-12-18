@@ -130,6 +130,7 @@ var got_frame = 0;
 var last_frame_t = 0;       # timer() when the last frame was drawn (keep-alive)
 var tw_ok = 0;
 var fallback = 0;
+var fb_st = "";             # the status line already drawn on the fallback screen (it updates live)
 var chrome_dirty = 1;
 var field_dirty = 0;
 var shown_st = 0;
@@ -520,7 +521,10 @@ proc draw_chrome {
 
 # Two different problems used to share one screen, which made "it tells me to go to TurboWarp" impossible to diagnose.
 #   twok == 0 : not running in TurboWarp (e.g. on scratch.mit.edu) -> tell the user to open it there.
-#   twok == 1 : running in TurboWarp but no frame arrived -> the server is not reachable.
+#   twok == 1 : running in TurboWarp but no frame arrived. This screen is COMMON at launch (sessions are limited, the
+#               server may be restarting), so it speaks to a normal user: what happened, that it retries by itself, and
+#               what to do if it does not clear. The server's own status line ("server full (4/4 sessions in use)",
+#               "loading 40% ...") is shown live at the bottom -- it is the one thing that tells busy and broken apart.
 proc show_fallback twok {
     fallback = 1;
     erase_all;
@@ -530,11 +534,22 @@ proc show_fallback twok {
         text_center 310, "It needs TurboWarp cloud variables to talk to its server.", 1;
         text_center 350, tw_link, 2;
     } else {
-        text_center 200, "Waiting for the browser server...", 2;
-        text_center 270, "1. Is the server running? (scripts/run-local.sh)", 1;
-        text_center 310, "2. If your browser asks to allow access to apps or devices", 1;
-        text_center 345, "on your computer / local network, choose Allow.", 1;
-        text_center 385, "3. Then reload this page. This screen retries by itself.", 1;
+        text_center 210, "Connecting to the browser server...", 2;
+        text_center 290, "This usually takes less than a minute.", 1;
+        text_center 325, "Still here? All the sessions are probably busy right now --", 1;
+        text_center 360, "wait a couple of minutes and reload the page.", 1;
+        fb_st = "";
+        draw_fb_status;
+    }
+}
+
+# The live status line at the bottom of the fallback screen: the server's own words (☁ st) -- "server full (4/4
+# sessions in use)", "loading 40% ...", "browser session ended; reconnecting...". Hidden while st only carries the
+# idle greeting, which says nothing a user can act on. Fills its band first: a previous line has to be erased.
+proc draw_fb_status {
+    fill -10, 418, STAGE_W + 20, 44, C_FALLBACK;
+    if not (st == "" or st == "0" or st == "waiting for the project...") {
+        text_center 440, st, 1;
     }
 }
 
@@ -862,6 +877,10 @@ onflag {
             shown_st = st;
             field_dirty = 1;
             parse_loading;
+        }
+        if fallback == 1 and fb_st != st {
+            fb_st = st;
+            draw_fb_status;         # the server said something new while we wait ("server full", "loading 40% ...")
         }
         mouse_poll;
         key_poll;
