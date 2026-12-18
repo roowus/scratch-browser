@@ -62,12 +62,6 @@ const claimStore = claimsEnabled
 if (claimStore && claimStore.capacity === 0) console.log('WARNING: CLAIM_RESERVE ate every slot, so nobody can claim a session');
 
 let active = 0;
-// AUDIO=1: capture each session's page audio and serve it on its own port (server/src/audio.js,
-// docs/audio-impl.md). The default path below is untouched when AUDIO is not 1.
-// The audio side channel shares the MAIN port at the /audio path (no second port to expose/serve); the standalone
-// startAudioServer({port}) mode stays for tests.
-const audio = audioEnabled ? attachAudioHub(server.httpServer) : null;
-if (audio) console.log(`  audio side channel: ws(s)://<host>:${port}/audio`);
 const server = await startCloudServer({
   port,
   host,
@@ -103,6 +97,10 @@ const server = await startCloudServer({
     });
   },
 });
+// AUDIO=1: capture each session's page audio; the side channel shares the MAIN port at the /audio path (the standalone
+// startAudioServer({port}) mode stays for tests).
+const audio = audioEnabled ? attachAudioHub(server.httpServer) : null;
+if (audio) console.log(`  audio side channel: ws(s)://<host>:${server.port}/audio`);
 console.log(`scratch-browser server listening on ${host}:${server.port}  (max ${maxSessions} sessions, start page ${startUrl})`);
 console.log(`  capture: ${screencast ? 'screencast (pushed frames)' : 'polling + screenshots'}, websocket compression: ${perMessageDeflate ? 'on' : 'off'}`);
 if (claimStore) {
