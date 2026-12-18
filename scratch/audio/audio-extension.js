@@ -37,6 +37,10 @@
 // project knows the extension is loaded. The project therefore needs ZERO extension calls.
 // window.__sbAudioStats mirrors the connection state for debugging / tests.
 //
+// Because that connect runs from a TIMER, its AudioContext would be created without a user gesture
+// (autoplay policy: born suspended, timer-driven resume() refused -- silent output). The context is
+// therefore created/resumed on the first real pointerdown/keydown instead; see start().
+//
 // Limitations (docs/audio-impl.md): only audio that goes through HTMLMediaElement (audio/video
 // elements) is captured server-side; WebAudio-only games are silent.
 
@@ -180,7 +184,7 @@
   class BrowserAudio {
     constructor() {
       this.ws = null;
-      this.ctx = null; // AudioContext, created on connect (block call = user gesture)
+      this.ctx = null; // AudioContext -- created on the first user gesture or on connect, whichever comes first (see start())
       this.gain = null;
       this.scheduler = null;
       this.header = null; // Uint8Array: the webm header chunk this connection started with
@@ -269,7 +273,19 @@
     }
 
     connect({ URL }) {
+      // A RUNNING context survives the stop(false) below on purpose: it was created/resumed under a
+      // real user gesture (see the gesture listeners in start()), and a fresh context -- created
+      // HERE, from a timer -- would start suspended again and be silent until the next click.
+      const keep = this.ctx && this.ctx.state === 'running' ? { ctx: this.ctx, gain: this.gain } : null;
+      if (keep) {
+        this.ctx = null; // detach first: stop(false) closes whatever ctx it finds
+        this.gain = null;
+      }
       this.stop(false);
+      if (keep) {
+        this.ctx = keep.ctx;
+        this.gain = keep.gain;
+      }
       const url = String(URL ?? '').trim() || this.defaultUrl();
       this.connected = true;
       this.dropped = 0;
@@ -389,6 +405,27 @@
         act: (on, port) => this.auto(on, port),
       });
       this.timer = setInterval(() => this.beat(), 120);
+      // Anchor the AudioContext to a real user gesture (autoplay policy). The watcher's connect()
+      // runs from a TIMER -- there is no gesture in its call stack -- so in browsers that enforce
+      // the policy (desktop Chrome without a prior interaction grant) the context it creates is
+      // born "suspended" and the resume() attempts from timers/WS events are refused: chunks still
+      // decode and schedule, but onto a frozen clock -- nothing is ever heard. The click that
+      // turned audio on WAS a real gesture, but it is >= 120 ms in the past by the time the watcher
+      // fires. So create the context on the FIRST pointerdown/keydown (a real gesture: born
+      // running), and resume a suspended one on later gestures. The listeners stay for the page's
+      // lifetime and are no-ops once the context exists and runs. connect() deliberately keeps a
+      // RUNNING context instead of closing it (see there).
+      if (typeof window !== 'undefined' && window.addEventListener) {
+        const gesture = () => {
+          try {
+            this.context(); // creates the context (born running under a gesture) or resumes it
+          } catch {
+            /* never break the page's own event handling */
+          }
+        };
+        window.addEventListener('pointerdown', gesture, { capture: true, passive: true });
+        window.addEventListener('keydown', gesture, { capture: true });
+      }
       this.beat();
     }
 
@@ -403,6 +440,11 @@
       } catch {
         /* no vm / no variable: fine */
       }
+      // Retry a suspended context on every poll as well (onFrame retries per chunk, but only while
+      // chunks arrive): browsers that enforce the autoplay policy need a resume whose call stack
+      // carries a user gesture -- the gesture listeners in start() provide that; this poller
+      // catches the remaining window (a click while chunks are still being scheduled, etc.).
+      if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
       this.watcher.tick();
       this.reconnectIfDead();
       this.pushStats();
