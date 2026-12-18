@@ -531,9 +531,13 @@ proc show_fallback twok {
     erase_all;
     fill -60, 0, STAGE_W + 120, STAGE_H, C_FALLBACK;
     if $twok == 0 {
-        text_center 250, "Open this project in TurboWarp", 2;
-        text_center 310, "It needs TurboWarp cloud variables to talk to its server.", 1;
-        text_center 350, tw_link, 2;
+        text_center 170, "Run the browser on TurboWarp", 2;
+        text_center 240, "Scratch can't reach the browser server, so the", 1;
+        text_center 275, "real thing only runs on TurboWarp:", 1;
+        text_center 320, tw_link, 2;
+        text_center 390, "On a hosted server, first claim a session at its", 1;
+        text_center 425, "/claim page, then open your personal link.", 1;
+        text_center 490, "Everything works there - pages, typing, sound.", 1;
     } else {
         text_center 210, "Connecting to the browser server...", 2;
         text_center 290, "This usually takes less than a minute.", 1;
@@ -803,8 +807,10 @@ onflag {
     last = seq;                     # ignore a frame left over from an earlier run; the server answers our hello
     reset_timer;
     if tw_ok == 0 {
-        demo_run;                   # scratch.mit.edu: the cloud cannot reach a server, so play the canned tour
-    }                               # (docs/demo-mode.md). demo_run never returns: the main loop below is TurboWarp-only.
+        # scratch.mit.edu: the cloud cannot reach a server, so browsing is impossible here. Say so and tell the
+        # user exactly where the real thing runs (the user asked for explicit instructions over a demo tour).
+        show_fallback 0;
+    }
     send_hello;
     forever {
         if seq != last {
