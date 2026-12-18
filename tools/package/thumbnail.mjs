@@ -100,8 +100,9 @@ function coverBlocks(size) {
 export async function injectThumbnail(sb3, imagePath, { stageWidth = 960, stageHeight = 720 } = {}) {
   const { buf, w, h, dataFormat, ext } = costumeMeta(imagePath);
   const md5 = crypto.createHash('md5').update(buf).digest('hex');
-  // smallest Scratch size % that makes the thumbnail cover the whole stage, rounded up to 5s
-  const size = Math.ceil((Math.max(stageWidth / w, stageHeight / h) * 100) / 5) * 5;
+  // smallest Scratch size % that makes the thumbnail cover the whole stage, rounded up to a whole
+  // percent (NOT to 5s: the 5-rounding once inflated a 483.3x362.5 cover to size 200 = 2x oversized)
+  const size = Math.ceil(Math.max(stageWidth / w, stageHeight / h) * 100);
 
   const zip = await JSZip.loadAsync(sb3);
   const entry = zip.file('project.json');

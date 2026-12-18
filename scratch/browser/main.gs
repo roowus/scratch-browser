@@ -936,6 +936,9 @@ onflag {
         }
         if link != my_link {
             my_link = link;         # the server minted (or refreshed) our personal link (☁ link, docs/claiming.md)
+            delete copy_link;
+            add my_link to copy_link;   # the `copy_link` list monitor (visible on the Scratch build) is DOM
+                                        # text: the one place a visitor can select and copy the minted link
             if fallback == 1 {
                 draw_claim_lines;   # show it under the status (when connected, the URL field shows st instead)
             }
