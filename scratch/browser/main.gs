@@ -1079,7 +1079,9 @@ proc menu_hit ux, uy {
     }
 }
 
-# One row of the panel: "<label>  <value pill>  -  +". Zoom (k = 5) has no - / +.
+# One row of the panel: "<label>  <value pill>  -  +". Zoom (k = 5) is a readout: it shows the live
+# percentage while the BAR's - / + do the stepping... it steps too now (same zoom_to pipeline, see
+# menu_step 5). Audio (k = 6) is Off / On: - sets Off, + sets On, clicking the value pill toggles.
 proc menu_draw_row k {
     mry = MENU_Y + 48 + ($k - 1) * MENU_ROW;
     text MENU_X + MENU_LBL_X, mry + 10, menu_label[$k], 1, 20, 0;
@@ -1102,12 +1104,15 @@ proc menu_draw_row k {
             v = "Low";
         }
     } elif $k == 6 {
-        v = audio_on;
+        v = "Off";
+        if audio_on == 1 {
+            v = "On";
+        }
     } else {
         v = zoom_pct & "%";
     }
     text MENU_X + MENU_VAL_X + (130 - length v * 8) / 2, mry + 10, v, 1, 20, 0;
-    if $k < 5 {
+    if $k != 5 {
         fill MENU_X + MENU_MIN_X, mry, 36, 36, C_BTN;
         text MENU_X + MENU_MIN_X + (36 - 8) / 2, mry + 10, "-", 1, 4, 0;
         fill MENU_X + MENU_PLUS_X, mry, 36, 36, C_BTN;
@@ -1142,7 +1147,7 @@ proc menu_click ux, uy {
     } else {
         mry = MENU_Y + 48;
         local k = 1;
-        repeat 5 {
+        repeat 6 {
             if $uy >= mry and $uy < mry + 36 {
                 if $ux >= MENU_X + MENU_MIN_X and $ux < MENU_X + MENU_MIN_X + 36 {
                     menu_step k, 0 - 1;
@@ -1152,6 +1157,8 @@ proc menu_click ux, uy {
                     # click the VALUE: type the number directly (the ask box cannot be pre-filled, so the prompt
                     # names the setting and its allowed range; empty answer = keep the current value)
                     menu_edit k;
+                } elif $ux >= MENU_X + MENU_VAL_X and $ux < MENU_X + MENU_VAL_X + 130 and k == 6 {
+                    menu_step 6, 1;     # the Audio value pill is a toggle
                 }
             }
             mry += MENU_ROW;
@@ -1259,12 +1266,28 @@ proc menu_step k, d {
             m = 2;
         }
         video_set m;
+    } elif $k == 5 {
+        # Zoom: the same pipeline as the bar's - / + (zoom_to sends `z` and repaints the readouts).
+        if $d < 0 and zoom_i > 1 {
+            zoom_to zoom_i - 1;
+        }
+        if $d > 0 and zoom_i < length zoom_lv {
+            zoom_to zoom_i + 1;
+        }
     } elif $k == 6 {
         # Audio (docs/audio-impl.md): Off/On; the Browser Audio extension (baked into the packaged player) watches
         # the event list for au,1 / au,0 and connects to the server's /audio side channel by itself.
-        audio_on = 1 - audio_on;
-        send_event "au," & audio_on;
-        menu_dirty = 1;
+        # - = Off, + = On (a no-op when it is already there: the extension only acts on state edges).
+        local old_a = audio_on;
+        if $d < 0 {
+            audio_on = 0;
+        } else {
+            audio_on = 1;
+        }
+        if audio_on != old_a {
+            send_event "au," & audio_on;
+            menu_dirty = 1;
+        }
     }
 }
 

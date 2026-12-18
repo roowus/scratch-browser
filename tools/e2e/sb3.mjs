@@ -11,9 +11,75 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import JSZip from '../package/node_modules/@turbowarp/jszip/lib/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const projectDir = path.resolve(here, '../../scratch/browser');
+
+/**
+ * goboscript deletes the DECLARATION of a variable that is never read, but leaves the blocks that
+ * write it behind (seen for the cloud-var keep-alives `last_written` / `last_writtenk` and for
+ * write-only flags like `sw_dirty` / `detail_manual`). The dangling field references make
+ * Scratch's editor refuse to save ("project cannot save") even though the runtime works fine
+ * (scratch-vm just auto-creates the variable on the first write). Reconcile: re-add every
+ * referenced-but-missing variable/list, and fail loudly on anything else unresolved.
+ */
+async function reconcileReferences(sb3) {
+  const zip = await JSZip.loadAsync(sb3);
+  const entry = zip.file('project.json');
+  if (!entry) throw new Error('sb3 has no project.json');
+  // goboscript's project.json has trailing commas; parse it like TurboWarp's loader does.
+  const proj = new Function(`return (${await entry.async('string')})`)();
+  const stage = proj.targets.find((t) => t.isStage);
+  let added = 0;
+  for (const t of proj.targets) {
+    t.variables ??= {};
+    t.lists ??= {};
+    for (const [bid, b] of Object.entries(t.blocks ?? {})) {
+      if (!b || typeof b !== 'object') continue;
+      const fields = Object.entries(b.fields ?? {});
+      const inputs = Object.entries(b.inputs ?? {});
+      for (const [fn, fv] of fields) {
+        if (fn === 'VARIABLE' && !proj.targets.some((x) => x.variables?.[fv[0]])) {
+          t.variables[fv[0]] = [fv[1], 0];
+          added++;
+        }
+        if (fn === 'LIST' && !proj.targets.some((x) => x.lists?.[fv[0]])) {
+          t.lists[fv[0]] = [fv[1], []];
+          added++;
+        }
+      }
+      for (const [, inp] of inputs) {
+        if (!Array.isArray(inp) || !Array.isArray(inp[1])) continue;
+        const v = inp[1];
+        if (v[0] === 12 && !proj.targets.some((x) => x.variables?.[v[2]])) {
+          t.variables[v[2]] = [v[1], 0];
+          added++;
+        }
+        if (v[0] === 13 && !proj.targets.some((x) => x.lists?.[v[2]])) {
+          t.lists[v[2]] = [v[1], []];
+          added++;
+        }
+      }
+    }
+  }
+  if (stage?.broadcasts) {
+    // same class of problem: a broadcast field with no broadcast (never seen, but cheap to check)
+    for (const t of proj.targets) {
+      for (const [bid, b] of Object.entries(t.blocks ?? {})) {
+        if (!b || typeof b !== 'object') continue;
+        for (const [fn, fv] of Object.entries(b.fields ?? {})) {
+          if (fn === 'BROADCAST_OPTION' && Array.isArray(fv) && !stage.broadcasts[fv[0]]) {
+            throw new Error(`sb3 reconcile: block ${bid} references broadcast ${fv[0]} which does not exist`);
+          }
+        }
+      }
+    }
+  }
+  zip.file('project.json', JSON.stringify(proj));
+  const out = await zip.generateAsync({ type: 'nodebuffer' });
+  return { sb3: out, added };
+}
 
 /** Copy the project into a temp dir with the stage tunables rewritten to W x H. Returns the dir. */
 function stageVariant(W, H) {
@@ -36,7 +102,7 @@ function stageVariant(W, H) {
   return dir;
 }
 
-export function buildBrowserProject({ out, projectDirOverride, stage } = {}) {
+export async function buildBrowserProject({ out, projectDirOverride, stage } = {}) {
   let dir = projectDirOverride ?? projectDir;
   if (stage) {
     const m = /^(\d{2,5})x(\d{2,5})$/.exec(String(stage));
@@ -46,7 +112,8 @@ export function buildBrowserProject({ out, projectDirOverride, stage } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-build-'));
   const built = path.join(tmp, 'browser.sb3');
   execFileSync(process.env.GOBOSCRIPT ?? 'goboscript', ['build', '-i', dir, '-o', built], { stdio: 'pipe' });
-  const sb3 = fs.readFileSync(built);
+  const { sb3, added } = await reconcileReferences(fs.readFileSync(built));
+  if (added) console.log(`sb3 reconcile: re-added ${added} variable(s)/list(s) goboscript dropped but blocks still reference`);
   fs.rmSync(tmp, { recursive: true, force: true });
   if (dir !== projectDir) fs.rmSync(dir, { recursive: true, force: true });
   if (out) fs.writeFileSync(out, sb3);
@@ -57,6 +124,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const stageArg = process.argv.find((a) => a.startsWith('--stage='));
   const rest = process.argv.slice(2).filter((a) => !a.startsWith('--stage='));
   const out = rest[0] ?? path.join(projectDir, 'browser.sb3');
-  buildBrowserProject({ out, stage: stageArg?.split('=')[1] });
+  await buildBrowserProject({ out, stage: stageArg?.split('=')[1] });
   console.log('built', out, stageArg ?? '');
 }
