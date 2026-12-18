@@ -213,10 +213,13 @@ export function attachAudioHub(httpServer, { hub = new AudioHub() } = {}) {
     return true;
   };
   httpServer.on('upgrade', (req, socket, head) => {
+    // Do NOT destroy unhandled sockets: the cloud server's own upgrade listener runs for the same event
+    // (Node calls every listener), and a destroy here killed every cloud connection the moment AUDIO=1
+    // moved the hub onto the main port ("closed after 0 frames"). A path we do not own is someone else's.
     try {
-      if (!route(req, socket, head)) socket.destroy();
+      route(req, socket, head);
     } catch {
-      socket.destroy();
+      /* socket errors surface on 'close' */
     }
   });
   return { wss, hub, detach: () => httpServer.off('upgrade', route) };
