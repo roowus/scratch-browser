@@ -41,7 +41,7 @@ proc tunables {
     KEEPALIVE_SECS = 10;    # s without a frame -> keep-alive `h` forever (reconnect after sleep / server restart)
     MISMATCH_SECS = 2;      # s of wrong-size frames before the project re-requests its size
     FALLBACK_SECS = 6;      # s without a frame -> "open in TurboWarp" screen
-    tw_link = "turbowarp.org/<this project's id>";   # the owner edits this to the real link
+    tw_link = "turbowarp.org/1452639247";   # the real project: the fallback screen sends people to TurboWarp
     MOVE_MIN = 2;           # scene px: a mouse move is sent (`m`) when x or y differs by this much from the last position sent
     MOVE_PERIOD = 0.06;     # s: at most one `m` per this long
     HAT_GRACE = 0.25;       # s: a hat click this much newer than the last press the poll saw was missed by the poll, see mouse_poll
