@@ -1105,9 +1105,9 @@ describe('settings menu (v1.5: quality, detail, zoom readout)', () => {
     assert.ok(px(s, MX + MW - 36 + 14, MY + 20)[0] > 140, 'the red close X pill is drawn');
     // a press on a stepper is a menu action: the server sees the q event, never d/u
     server.cursor = server.events.length;
-    await clickAt(MINUS[0], rowY(1) + 18); // Colours: 128 -> 32
+    await clickAt(MINUS[0], rowY(1) + 18); // Colours: 256 -> 128 (the default is full colour)
     const q = await server.nextEvent((e) => e.type === 'q', 8000);
-    assert.deepEqual(q.args, ['32', '70'], 'the whole quality setting is sent, colours AND jpeg q');
+    assert.deepEqual(q.args, ['128', '70'], 'the whole quality setting is sent, colours AND jpeg q');
     await sleep(300);
     assert.equal(server.eventsSince(server.cursor, 'd', 'u').length, 0, 'no mouse events for a panel press');
   });
@@ -1115,17 +1115,21 @@ describe('settings menu (v1.5: quality, detail, zoom readout)', () => {
   test('the + / - steppers step the presets and the readouts follow', async () => {
     const val = async (k) => region(await stage(), MX + 130, rowY(k), 130, 36);
     const v0 = await val(1);
-    await clickAt(PLUS[0], rowY(1) + 18); // 32 -> 128
-    assert.deepEqual((await server.nextEvent((e) => e.type === 'q', 8000)).args, ['128', '70']);
-    const v1 = await val(1);
-    assert.ok(diffStats(v0, v1).mae > 1, 'the Colours readout changed');
     await clickAt(PLUS[0], rowY(1) + 18); // 128 -> 256
     assert.deepEqual((await server.nextEvent((e) => e.type === 'q', 8000)).args, ['256', '70']);
+    const v1 = await val(1);
+    assert.ok(diffStats(v0, v1).mae > 1, 'the Colours readout changed');
     await clickAt(PLUS[0], rowY(1) + 18); // clamped at 256: no event
     server.cursor = server.events.length;
     await sleep(300);
     assert.equal(server.eventsSince(server.cursor, 'q').length, 0, 'no q past the last preset');
-    await clickAt(MINUS[0], rowY(2) + 18); // JPEG 70 -> 40
+    await clickAt(MINUS[0], rowY(1) + 18); // 256 -> 128
+    assert.deepEqual((await server.nextEvent((e) => e.type === 'q', 8000)).args, ['128', '70']);
+    await clickAt(PLUS[0], rowY(1) + 18); // clamped at 256: no event
+    server.cursor = server.events.length;
+    await sleep(300);
+    assert.equal(server.eventsSince(server.cursor, 'q').length, 0, 'no q past the last preset');
+    await clickAt(MINUS[0], rowY(2) + 18); // JPEG 70 -> 40 (the second PLUS block above walked Colours back to 256)
     assert.deepEqual((await server.nextEvent((e) => e.type === 'q', 8000)).args, ['256', '40']);
   });
 

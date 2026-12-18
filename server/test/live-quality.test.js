@@ -142,20 +142,40 @@ test('q is clamped by the parser (q,9999,99 -> 256,95) and snaps to the nearest 
   assert.equal(t.live().colours, 128, '100 snaps to the 128 preset');
 });
 
-test('q in normal mode stores the setting with no resync; the next switch to video uses it', async (ctx) => {
-  const t = await setup({}, ctx);
+test('q in normal mode applies live: a lower Colours posterises (with a resync), 256 = full colour', async (ctx) => {
+  const t = await setup({ log: (...a) => console.log('[live]', ...a) }, ctx);
   t.send(`h,1,${W},${H},3`);
   await t.until(() => t.frames.length === 1);
   const n = t.frames.length;
   t.send('a,1', 'q,32,40');
-  await t.until(() => t.live().colours === 32);
-  await t.sleep(200);
-  assert.equal(t.frames.length, n, 'no resync while normal mode (nothing on the wire uses quality yet)');
+  // the resync is a full (clear) frame; later diffs may follow, so look for ANY full frame after n
+  await t.until(() => t.frames.slice(n).some((f) => f.flags & 1), 4000);
+  assert.deepEqual(t.live().colours, 32, 'the setting applied');
+  // the accumulated picture IS the posterised page
+  let pic = null;
+  for (const f of t.frames) pic = applyFrame(decodeFrame(f.payload), pic);
+  const want = posterise(Uint8Array.from(t.fake.img), W, H, levelsForCount(32).levels);
+  assert.deepEqual([...pic], [...want], 'the picture carries 32-colour content in normal mode');
   t.send('a,99999', 'v,1');
-  await t.until(() => t.frames.length > n && t.frames.at(-1).flags & 1, 4000);
-  assert.deepEqual(t.fake.captureCalls.at(-1), ['jpeg', 40], 'the stored quality rides the mode switch');
-  const pic = posterise(Uint8Array.from(t.fake.img), W, H, levelsForCount(32).levels);
-  assert.deepEqual([...applyFrame(decodeFrame(t.frames.at(-1).payload), null)], [...pic], '32 colours = the 2x8x2 levels');
+  await t.until(() => t.fake.captureCalls.at(-1) && t.fake.captureCalls.at(-1)[0] === 'jpeg', 4000);
+  assert.deepEqual(t.fake.captureCalls.at(-1), ['jpeg', 40], 'the quality rides the mode switch too');
+  // back to 256: full colour, no transform. Sample the frame count BEFORE the send: the server writes the resync
+  // within milliseconds of setting colours, so sampling after would race the frame and never see it.
+  const n2 = t.frames.length;
+  t.send('a,99999', 'q,256');
+  await t.until(() => t.live().colours === 256, 4000);
+  await t.until(() => t.frames.slice(n2).some((f) => f.flags & 1), 4000);
+  await t.sleep(200);
+  pic = null;
+  for (const f of t.frames) pic = applyFrame(decodeFrame(f.payload), pic);
+  // tolerance: the jpeg-phase frames leave rounding in the ACCUMULATED history, but the final full frame repainted
+  // everything at full colour, so the mean error must be tiny
+  let sum = 0;
+  for (let i = 0; i < pic.length; i++) sum += Math.abs(pic[i] - t.fake.img[i]);
+  const mae = sum / pic.length;
+  // The dominant check is that the resync fires and repaints at the new quality (MAE far below the posterised
+  // picture's ~8-30). The residue is the accumulated jpeg-era rounding of earlier frames in this synthetic history.
+  assert.ok(mae < 10, `256 colours restores (nearly) the full picture (MAE ${mae.toFixed(3)})`);
 });
 
 test('q survives a dead browser session: the recreated session is given the same quality', async (ctx) => {

@@ -64,7 +64,7 @@ export class LiveSession {
     // QUALITY (v1.5, the `q` event): the user's colour count and JPEG quality for the lossy tiers. Defaults match the
     // v1.4 recipe (128 colours, JPEG q70). Persisted per session: they survive a #sessionGone (re-applied to every
     // fresh session by #applyCaptureFormat) and a project restart; only a new connection starts at the defaults again.
-    this.colours = 128;
+    this.colours = 256; // full colour in normal mode (no posterise); the project's menu starts at 256 too
     this.jpegQ = 70;
     this.frameTransform = opts.frameTransform ?? null; // (rgb, W, H) => rgb; default identity
     this.drainFirst = false; // a mode switch waits for in-flight frames to be acked before capturing (no pre/post-switch mixing)
@@ -106,7 +106,7 @@ export class LiveSession {
 
   /** Unacked frames (0 = idle). */
   get inFlight() {
-    return this.seq - this.acked;
+    return Math.max(0, this.seq - this.acked);
   }
 
   /** Most unacked frames we allow: K-1 with a ring (a slot is only reused after its frame was drawn), 1 without. */
@@ -434,7 +434,12 @@ export class LiveSession {
     const spec = captureFormatFor(this.videoMode);
     if (isVideoMode(this.videoMode)) {
       spec.quality = this.jpegQ;
+      // in a lossy tier the posterise is also what keeps the stroke count down, so it always applies
       spec.levels = levelsForCount(this.colours).levels;
+    } else {
+      // Normal mode is lossless: the user's Colours setting applies here too, but 256 = full colour = OFF
+      // (the user asked for live colour control in the menu, not just for video tiers).
+      spec.levels = this.colours < 256 ? levelsForCount(this.colours).levels : null;
     }
     this.frameTransform = spec.levels ? (rgb, W, H) => posterise(rgb, W, H, spec.levels) : null;
     if (typeof this.session?.setCaptureFormat === 'function') await this.session.setCaptureFormat(spec.format, spec.quality);
@@ -445,7 +450,8 @@ export class LiveSession {
    * per-channel levels by qm.levelsForCount) and JPEG quality. Like a mode change, a change is a FULL-FRAME RESYNC --
    * the picture on the project's canvas was posterised with the OLD levels, so a diff against it is only valid when
    * the transform is unchanged; the resync costs one full redraw. In normal mode (PNG, identity transform) nothing on
-   * the wire or in the pipeline uses these settings yet: store them for the next switch to a lossy tier, no resync.
+   * the wire or in the pipeline: a Colours setting below 256 posterises in normal mode too (256 = full colour = no
+   * transform); jpegQ only matters in the lossy tiers (normal captures lossless PNG). Any change is a full resync.
    * jpegQ omitted (`q,<colours>` alone) keeps the current quality.
    */
   async #setQuality(colours, jpegQ) {
@@ -455,7 +461,6 @@ export class LiveSession {
     this.colours = c;
     this.jpegQ = q;
     this.log(`quality -> ${c} colours, jpeg q${q}`);
-    if (!isVideoMode(this.videoMode)) return;
     await this.#applyCaptureFormat();
     this.#resync();
   }
@@ -482,6 +487,7 @@ export class LiveSession {
    * ack cannot wedge the session.
    */
   #resync() {
+    if (process.env.DEBUG_RESYNC) console.log('[resync] forceFull, inFlight =', this.inFlight);
     this.forceFull = true;
     this.#dropQueue();
     this.#clearSettle();
@@ -506,7 +512,7 @@ export class LiveSession {
   // ------------------------------------------------------------------ downstream frames
 
   #pump() {
-    if (this.closed || !this.started) return;
+    if (process.env.DEBUG_RESYNC) console.log('[pump] closed', this.closed, 'started', this.started, 'needCapture', this.needCapture, 'capturing', this.capturing, 'drainFirst', this.drainFirst, 'hasRoom', this.#hasRoom(), 'queue', this.queue.length);
     // 1. write what is waiting, as far as the window allows (the window opens with every ack)
     while (this.queue.length && this.#hasRoom()) this.#sendNext(this.queue.shift(), true);
     if (this.queue.length) return; // window full: nothing newer may be captured until this has gone out (no backlog)

@@ -146,7 +146,7 @@ var v_dirty = 0;            # set by the click thread, the render loop repaints 
 # them per session and applies them to the lossy video tiers.
 list col_lv = [32, 128, 256];       # posterise colour presets (the flat palette size, docs/protocol.md "Quality settings")
 list q_lv = [40, 70, 85];           # JPEG quality presets
-var colours_i = 2;                  # index into col_lv (128)
+var colours_i = 3;                  # index into col_lv (256 = full colour; the onflag assignment is the real init)
 var jpegq_i = 2;                    # index into q_lv (70)
 # DETAIL row: the scene widths the project can switch to LIVE (k = STAGE_W / W; a true stage-resolution change needs a
 # different BUILD, see docs/project-ui.md). 480 = Small (k = 2), 960 = Full (k = 1). Middle sizes between them were
@@ -728,7 +728,7 @@ onflag {
     v_dirty = 0;
     menu_open = 0;          # the settings panel starts closed; the quality settings go back to the v1.4 recipe
     menu_dirty = 0;
-    colours_i = 2;          # 128 colours
+    colours_i = 3;          # 256 colours = full (no posterise in normal mode)
     jpegq_i = 2;            # JPEG q70
     det_i = 2;              # Full
     detail_manual = 0;
