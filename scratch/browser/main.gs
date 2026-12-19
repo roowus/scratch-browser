@@ -135,6 +135,9 @@ var fallback = 0;
 var fb_st = "";             # the status line already drawn on the fallback screen (it updates live)
 var my_link = "";           # the personal link the server minted for us (☁ link, docs/claiming.md); a cloud
                             # value AND this copy survive reconnects and green flags, so it keeps showing
+var my_l2 = "";             # the mint's SECOND link (☁ l2, docs/claiming.md "The two links"): the TurboWarp
+                            # share link with the token in the hostname. Listed in the monitor BEFORE the
+                            # mirror link; empty (or "0") when no wildcard base is configured or on Scratch
 var chrome_dirty = 1;
 var field_dirty = 0;
 var shown_st = 0;
@@ -603,6 +606,9 @@ proc draw_fb_status {
 # both survive reconnects and green flags, so a link claimed earlier keeps being offered. Fills its band
 # first: previous lines have to be erased. While a link is on screen the URL field shows it too (the
 # server answers the `c` event on ☁ st as well), for the moments the project is already connected.
+# PEN shows the MIRROR link only, deliberately (docs/claiming.md "The two links"): the TurboWarp link
+# (☁ l2) is hundreds of characters -- unreadable and uncopyable as a pen line; the copy_link monitor
+# lists both, selectable (the render loop's link/l2 watcher rebuilds it).
 proc draw_claim_lines {
     if tw_ok == 1 and demo_mode == 0 {      # the Scratch instructions screen and the demo tour own their own pixels
         fill -10, 466, STAGE_W + 20, 78, C_FALLBACK;
@@ -1332,18 +1338,29 @@ onflag {
             fb_st = st;
             draw_fb_status;         # the server said something new while we wait ("server full", "loading 40% ...")
         }
-        if tw_ok == 1 and link != my_link {
+        if tw_ok == 1 and (link != my_link or l2 != my_l2) {
             my_link = link;         # the server minted (or refreshed) our personal link (☁ link, docs/claiming.md)
                                     # TurboWarp ONLY: on scratch.mit.edu ☁ link never carries anything (it stays
                                     # "0"), and this delete + add would clobber the claim screen's managed
                                     # monitor contents (cq_show_list owns the list there) -- the "0" also
                                     # raced the claim thread's own delete + add. The claim thread owns
                                     # copy_link on Scratch (docs/scratch-bridge.md).
-            delete copy_link;
-            add my_link to copy_link;   # the `copy_link` list monitor (visible on the Scratch build) is DOM
-                                        # text: the one place a visitor can select and copy the minted link
-            if fallback == 1 {
-                draw_claim_lines;   # show it under the status (when connected, the URL field shows st instead)
+            my_l2 = l2;             # the mint's SECOND link (☁ l2), the TurboWarp share link -- the same
+                                    # claimLinks frame carries both; TurboWarp applies one frame in one
+                                    # task, so both are fresh here
+            if (my_link != "" and my_link != "0") or (my_l2 != "" and my_l2 != "0") {
+                delete copy_link;
+                if my_l2 != "" and my_l2 != "0" {
+                    add my_l2 to copy_link;     # the TurboWarp link FIRST (user order: [TurboWarp, mirror])
+                }
+                if my_link != "" and my_link != "0" {
+                    add my_link to copy_link;   # then the mirror link; the `copy_link` list monitor (visible
+                                                # on the Scratch build) is DOM text: the one place a visitor
+                                                # can select and copy the minted links
+                }
+                if fallback == 1 {
+                    draw_claim_lines;   # show the link under the status (when connected, the URL field shows st instead)
+                }
             }
         }
         if got_frame == 1 and mon_vis == 1 {

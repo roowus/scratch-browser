@@ -212,3 +212,39 @@ test('plain TurboWarp: when the server HAS spoken (busy refusal), the claim thre
   assert.equal(get('cq_state'), 0, 'the claim thread never started');
   assert.ok(get('☁ cq') === '0', `cq stayed unwritten (got ${JSON.stringify(get('☁ cq'))})`);
 });
+
+// The MINT display (docs/claiming.md "The two links"): the server answers a mint (auto-claim or the
+// bare `c`) with ☁ link = mirror AND ☁ l2 = the TurboWarp link IN ONE FRAME. The render loop's
+// watcher must list BOTH in the copy_link monitor, TurboWarp FIRST, replacing whatever was there
+// (the claim thread's status item) -- and fall back to the mirror alone when ☁ l2 never carries
+// anything (no wildcard base configured). The shapes are claimLinks's real output (server/src/ext.js).
+test('mint display: ☁ link + ☁ l2 rebuild the monitor as [turbowarp, mirror], mirror alone when l2 is empty', { skip: !vmAvailable && 'no scratch-vm install (SCRATCHVM_MODULES)' }, async (t) => {
+  const { get, set, wait } = await runClaimFlow(t);
+  await wait(500);      // the flag-time scratch-mode burst
+  // A connected TurboWarp run whose server has spoken (st carries the mint status): the claim thread
+  // sees a non-idle st and stays inert, so ONLY the render loop's link/l2 watcher manages the monitor.
+  set('tw_ok', 1);
+  set('☁ cq', '0');
+  const mirror = 'https://scratch-browser.roow.us/play/AbCdEfGhIjKlMnOpQrStUv';
+  set('☁ st', `your link: ${mirror}`);
+  await wait(200);
+  // The mint frame: TurboWarp link with the token in the hostname + both extension parameters
+  // (claimLinks -> turboWarpLink, server/src/ext.js), and the mirror link.
+  const tw = 'https://turbowarp.org/1452639247?cloud_host=wss://AbCdEfGhIjKlMnOpQrStUv.scratch-browser.roow.us&extension=https://scratch-browser.roow.us/ext/audio-extension.js&extension=https://scratch-browser.roow.us/ext/clipboard-extension.js';
+  set('☁ link', mirror);
+  set('☁ l2', tw);
+  await wait(400);      // a render-loop pass picks the pair up
+  assert.deepEqual([...(get('copy_link') ?? [])], [tw, mirror], 'both links, TurboWarp first, mirror second');
+  // A server without a configured WILDCARD_BASE sends no ☁ l2 (the variable sits at its idle "0"):
+  // a refreshed mint that carries only the mirror must collapse the monitor back to one item.
+  set('☁ l2', '0');
+  set('☁ link', 'https://scratch-browser.roow.us/play/NewTokenNewTokenNewToke');
+  await wait(400);
+  assert.deepEqual([...(get('copy_link') ?? [])], ['https://scratch-browser.roow.us/play/NewTokenNewTokenNewToke'], 'mirror alone when l2 carries nothing');
+  // And a mint where only l2 is real (link reset to its idle "0" by a server restart) keeps the
+  // TurboWarp link rather than putting junk ("0") in the monitor.
+  set('☁ link', '0');
+  set('☁ l2', tw);
+  await wait(400);
+  assert.deepEqual([...(get('copy_link') ?? [])], [tw], 'l2 alone when the mirror is idle, never a bare 0');
+});

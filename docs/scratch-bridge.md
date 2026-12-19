@@ -200,13 +200,19 @@ either way.
 ## The cloud-variable budget (Scratch's cap of 10)
 
 ```
-f0, f1, f2, seq, ev, evk, st, link   (the TurboWarp pipeline, docs/protocol.md)   = 8
-cq  (claim request)  +  cr  (answer)                                               = 10   ← AT the cap
+f0, f1, f2, seq, ev, evk, st, link, l2   (the TurboWarp pipeline, docs/protocol.md)   = 9
+cq  (claim request)  +  cr  (answer)                                                  = 11   ← OVER the cap
 ```
 
-The frame ring must therefore stay at `RING_K = 3` (stage.gs). The server may send `☁ l2` (the
-TurboWarp link of the auto-claim): that name is NOT declared in the sb3, costs nothing against the
-cap, and is simply not read on Scratch.
+Since the auto-claim (docs/claiming.md "The two links") the project also reads `☁ l2` — the
+TurboWarp link of the mint, listed in the `copy_link` monitor before the mirror link. TurboWarp
+(where `☁ l2` is the one that matters) has no cloud-variable cap, so the built sb3 declares all
+eleven and loads fine everywhere; but SCRATCH'S WEBSITE refuses an 11th cloud variable, so the
+plain-Scratch deliverable must demote `☁ l2` to a NORMAL variable before upload — one line in the
+deliverable bake, next to the extension stripping (scratch-vm applies cloud writes only to
+`isCloud` variables, so a demoted `☁ l2` simply never receives anything: on Scratch the bridge
+owns the links via `cq`/`cr` and the variable sits idle, exactly the old "not read on Scratch"
+state). The frame ring must therefore stay at `RING_K = 3` (stage.gs).
 
 ## Queue: deliberately NOT built
 

@@ -20,8 +20,9 @@ value we send is a **string**. The server has one private session per connection
 
 A slot variable and `☁ seq` are always sent in the SAME WebSocket frame, the slot FIRST and `☁ seq` LAST (`CloudConnection.send` does this).
 The client applies all updates of one WebSocket frame in a single task, so the project never sees a new `seq` with an old slot.
-The project polls `seq` in a `forever` loop and draws when it changes. Nine cloud variables are used (`f0 f1 f2 seq ev evk st link l2`); Scratch allows 10,
-so the ring could grow to K = 7.
+The project polls `seq` in a `forever` loop and draws when it changes. Eleven cloud variables are declared (`f0 f1 f2 seq ev evk st link l2 cq cr`); Scratch's website
+cap of 10 means the plain-Scratch deliverable must demote `☁ l2` to a normal variable before upload (docs/scratch-bridge.md "The cloud-variable budget") -- TurboWarp,
+where `☁ l2` matters, has no cap.
 
 ## Ring buffer: up to K-1 frames in flight (K = 3)
 
