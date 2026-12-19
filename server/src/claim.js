@@ -137,7 +137,10 @@ export function createClaimStore({ capacity = 1, ttlMs = 2 * 3_600_000, graceMs 
       rec.closedAt = null;
       return { ok: true };
     },
-    /** The connection for `token` closed (only the bound connection counts). Token -> grace. */
+    /** The connection for `token` closed (only the bound connection counts). Token -> grace.
+     *  NOTE: exact-key lookup ON PURPOSE -- pass the STORED token (the one allocate() returned),
+     *  not a hostname-derived candidate: a browser lowercases the Host header, so a lowercased
+     *  key would miss the mixed-case stored token and the claim would leak its slot until TTL. */
     release(token, conn) {
       const rec = tokens.get(token);
       if (rec && rec.conn === conn) {
@@ -168,7 +171,9 @@ export function createClaimStore({ capacity = 1, ttlMs = 2 * 3_600_000, graceMs 
         }
       }
       if (!found) return { ok: false, reason: 'invalid' };
-      return this.use(found, conn);
+      const verdict = this.use(found, conn);
+      if (verdict.ok) verdict.token = found; // the STORED key (original case): the caller's close hook must release with IT
+      return verdict;
     },
     /** Read-only check for serving /play/<token>: may this token still be used? */
     check(token) {
@@ -304,8 +309,14 @@ export function admitConnection(store, conn, { closeDelayMs = 2000, log = undefi
 
   const verdict = fromHostname ? store.useWildcard(token, conn) : store.use(token, conn);
   if (verdict.ok) {
-    conn.on('close', () => store.release(token, conn));
-    return token;
+    // Release with the STORED key, not the connection's: a hostname admission matched the
+    // case-insensitively-found stored token (the browser lowercased the Host header), and
+    // release() looks the token up EXACTLY -- releasing the lowercased candidate would miss
+    // and the claim would hold its slot until its TTL (the 2026-12 leak: 7 visits -> 4/4 busy
+    // forever). `?t=` admissions and auto-mints already carry the exact stored key here.
+    const stored = verdict.token ?? token;
+    conn.on('close', () => store.release(stored, conn));
+    return stored;
   }
   const reason = verdict.reason === 'busy' ? BUSY_STATUS : FRESH_STATUS;
   log?.(`refused a connection (${verdict.reason} token)`);

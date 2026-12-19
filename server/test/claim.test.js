@@ -794,3 +794,87 @@ test('the `c` event also replies with the TurboWarp tokened-hostname link when t
     await h.close();
   }
 });
+
+// --- the slot-LEAK regression (live 2026-12: 7 connect/close visits left the store 4/4 busy forever) ---
+
+test('store: useWildcard returns the STORED token, and releasing with it frees the slot', () => {
+  const c = clock();
+  const store = createClaimStore({ capacity: 1, now: c.now });
+  const token = store.allocate().token; // mixed-case base64url
+  const conn = { id: 'A' };
+  const verdict = store.useWildcard(token.toLowerCase(), conn); // the browser-lowercased form
+  assert.equal(verdict.ok, true);
+  assert.equal(verdict.token, token, 'the verdict names the STORED key, not the lowercased candidate');
+  store.release(verdict.token, conn);
+  assert.equal(store.stats().live, 0, 'released: the claim no longer holds a live slot');
+});
+
+test('THE LEAK: a lowercase-hostname connection RELEASES its claim on close (live 2026-12 slot leak)', async () => {
+  const h = await harness({ capacity: 2, wildcardBase: 'scratch-browser.roow.us', graceMs: 60_000 });
+  try {
+    const token = h.store.allocate().token;
+    const ws = connectWithHost(`${token.toLowerCase()}.scratch-browser.roow.us`, h.wsUrlWithHost());
+    await once(ws, 'open');
+    await until(() => h.store.stats().live === 1);
+    ws.close();
+    // The 108a711 leak: the close hook released the LOWERCASED host key, release() looked it up
+    // exactly, missed, and the claim stayed live forever -- 4/4 busy with no sockets at all.
+    await until(() => h.store.stats().live === 0);
+    assert.equal(h.store.stats().active, 1, 'released, but the reload grace still holds the slot');
+  } finally {
+    await h.close();
+  }
+});
+
+test('THE LEAK: ten connect/close cycles leave every slot free again', async () => {
+  const h = await harness({ capacity: 2, wildcardBase: 'scratch-browser.roow.us', graceMs: 100 });
+  try {
+    for (let i = 0; i < 10; i++) {
+      const minted = h.store.allocate();
+      assert.equal(minted.ok, true, `cycle ${i + 1}: a slot is still free to mint (a leaked claim would have dried up by cycle 3)`);
+      const ws = connectWithHost(`${minted.token.toLowerCase()}.scratch-browser.roow.us`, h.wsUrlWithHost());
+      await once(ws, 'open');
+      await until(() => h.store.stats().live === 1);
+      ws.close();
+      await until(() => h.store.stats().live === 0); // the server noticed the close and released
+      await sleep(120); // past the 100 ms grace
+      assert.equal(h.store.stats().active, 0, `cycle ${i + 1}: all slots free after the grace`);
+    }
+    assert.equal(h.store.stats().active, 0, 'the store ended where it started: nothing held');
+  } finally {
+    await h.close();
+  }
+});
+
+test('the ?t= path still releases on close, and the slot is reusable after the grace', async () => {
+  const h = await harness({ graceMs: 100 });
+  try {
+    const token = h.store.allocate().token;
+    const ws = new WebSocket(h.wsUrl(token));
+    await once(ws, 'open');
+    await until(() => h.store.stats().live === 1);
+    ws.close();
+    await until(() => h.store.stats().live === 0);
+    await sleep(120);
+    assert.equal(h.store.stats().active, 0, 'the original path was never broken: the slot frees after the grace');
+  } finally {
+    await h.close();
+  }
+});
+
+test('the auto-mint path releases on close too, and the slot is reusable after the grace', async () => {
+  const h = await harness({ capacity: 1, wildcardBase: 'scratch-browser.roow.us', autoTtlMs: 30 * 60_000, graceMs: 100 });
+  try {
+    const ws = connectWithHost('scratch-browser.roow.us', h.wsUrlWithHost()); // tokenless: auto-mint
+    await once(ws, 'open');
+    await until(() => h.state.admits === 1, 4000);
+    await until(() => h.store.stats().live === 1);
+    ws.close();
+    await until(() => h.store.stats().live === 0);
+    await sleep(120);
+    assert.equal(h.store.stats().active, 0, 'the minted claim freed its slot after the grace');
+    assert.equal(h.store.allocate().ok, true, 'and the freed slot can be minted again');
+  } finally {
+    await h.close();
+  }
+});
