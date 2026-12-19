@@ -264,6 +264,18 @@ What scratch-gui's CloudProvider does, and what the bridge reproduces (server/sr
   That is exactly what the bridge's built-in monitor + watchdog do (server/src/scratch-bridge.js:
   a scratch-channel cr write with no echo within `BRIDGE_ECHO_TIMEOUT_MS`, default 10 s, warns
   loudly once).
+- **Silent TEMPORARY write bans are real (observed 2026-12-19).** A third drop mode beyond the
+  owner gate and the dead session: after ~12 h of automated write testing (98 writes/12 min at
+  one point), EVERY write from the account stopped landing — Scratch socket open, handshake
+  accepted, `/session/` alive, no close code, nothing broadcast, nothing stored, `/logs` stops
+  appending. Verified account-wide, not project-specific (test writes to two OTHER projects
+  dropped too), and independent of the client stack (node `ws`, a real Chromium page-context
+  WebSocket) and of session freshness (a freshly rotated browser-login session dropped the same
+  way) from BOTH egress IPs (workstation + VPS). Ground truth that distinguishes "dropped" from
+  "not pushed yet": TurboWarp's default cloud replays the STORED values to every new connection
+  and replicates Scratch writes one-way — write on Scratch, then open a FRESH TurboWarp cloud
+  connection and compare the stored `cq`. Recovery: the ban is temporary (Scratch anti-abuse);
+  stop hammering, keep the bridge's backoff, and re-probe with ONE cheap write every few minutes.
 - Rate limits: keep ≥ ~1.1 s between two writes on the same variable ON SCRATCH (the bridge paces
   per channel to stay well clear); on TURBOWARP's default cloud 0.6 s on one variable is verified
   safe (every write delivered, in order; ~200 ms reorders, 50 ms loses writes — the bridge uses
