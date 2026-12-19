@@ -5,6 +5,9 @@
 //        PLAYER_FILE (the packaged player page to serve at /, default ../player/browser.html, built by scripts/run-local.sh),
 //        BENCH_FILE (the packaged pen speed test served at /bench, default ../player/bench.html, see docs/bench.md),
 //        SETTLE_MS (600; 0 = off) idle time before drawing changed pixels a second time to remove faint burn-in,
+//        REPAIR_MS (3000; 0 = off) idle time before re-sending the current picture for every pixel changed since the
+//        last repair -- the settle pass only revisits recently-touched pixels, this heals ghosts that accumulated earlier
+//        (a region over ~60% of the frame re-sends the whole frame once instead -- docs/perf.md "Idle repair"),
 //        SCREENCAST=1 (push-based capture: Chromium streams lossless frames instead of 50 ms polling + screenshots, see docs/capture-and-compression.md),
 //        SCREENCAST_MIN_MS (default 0; with SCREENCAST=1 take frames at most this often, 33 = 30 per second; caps the CPU an endless animation costs),
 //        WS_DEFLATE=1 (permessage-deflate towards the browser, 3.4x fewer bytes for pixel frames; level 1, 1 KB window, at most 2 compressions at a time),
@@ -65,6 +68,7 @@ const screencast = process.env.SCREENCAST === '1';
 const screencastMinFrameMs = Number(process.env.SCREENCAST_MIN_MS ?? 0);
 const perMessageDeflate = process.env.WS_DEFLATE === '1';
 const settleMs = Number(process.env.SETTLE_MS ?? 600); // 0 disables the idle "settle pass" that removes faint burn-in
+const repairMs = Number(process.env.REPAIR_MS ?? 3000); // 0 disables the slower idle repair (docs/perf.md "Idle repair")
 const playerFile = process.env.PLAYER_FILE ?? fileURLToPath(new URL('../../player/browser.html', import.meta.url));
 const benchFile = process.env.BENCH_FILE ?? fileURLToPath(new URL('../../player/bench.html', import.meta.url));
 // Optional browser-audio side channel (docs/audio-impl.md): OFF by default, AUDIO=1 to enable.
@@ -137,6 +141,7 @@ const server = await startCloudServer({
     const live = new LiveSession(conn, {
       startUrl,
       settleMs,
+      repairMs,
       onClaim,
       sessionId: id,
       token,

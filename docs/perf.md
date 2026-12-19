@@ -207,6 +207,15 @@ drain forced with `readPixels` at the ack. Rounds interleaved and rotated.
 * **Settle pass (new since 60d1c1a) restricted to pixels that need it**: a one-pass pixel keeps 0.8% of its old colour, which is under half a level whenever the old and new colours differ by less
   than 62 in every channel, so those pixels need no second pass (residual error mean 0.11 to 0.21 levels, max 0.49, i.e. below rounding). On real scroll steps that skips **14% (local text), 22% (Hacker News),
   28% (Wikipedia) of the settle strokes**; skipping at a threshold of 96 saves 25 to 52% but leaves up to 0.77 levels. `tools/perf/settle-analysis.mjs`.
+* **Idle repair (`REPAIR_MS`, default 3000; 0 = off, `server/src/live.js`)**: the settle pass clears its `touched` map every time it runs, so it only ever revisits the pixels of the MOST RECENT
+  captures -- pixels touched longer ago keep whatever ghost their one settle pass left, and a newer capture drops unsent settle frames wholesale (`#capture` empties `refineQueue`). Over a long
+  visit those ghosts accumulate. The idle repair keeps a second tracker that is only cleared by a repair itself: per changed row, the x interval that changed (widened, never narrowed), plus the
+  region's pixel count. Once the pipeline has been idle for `REPAIR_MS` (measured from the last frame written; skipped while anything is in flight, queued or capturing), the CURRENT picture
+  (`sent`) is re-encoded over that region and sent as ordinary frames through the settle queue -- the client draws them as a normal frame, no protocol change. Two caps: one pass coalesces
+  everything marked since the last repair, and when the marked region exceeds ~60% of the frame the whole picture goes out once instead (a region pass that size costs more than a full frame
+  and would repeat after every idle). A full frame (first paint, resync, resize) also clears the tracker: it re-drew everything at the current truth. Cost: one extra encode+draw pass over the
+  changed region per idle period -- a few ms on the server for a typing-sized region (the same diff-to-runs work a small capture does); zero while the page stays static afterwards, since the
+  tracker is empty until something changes again.
 
 ## 5. Quality guardrail (mean absolute error per channel, 0 to 255, against the server's screenshot)
 

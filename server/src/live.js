@@ -35,6 +35,9 @@ export class LiveSession {
    *                 null (the default) = nothing is logged. The handshake `user` reaches it via conn.
    *   settleMs: once the page has been idle this long, redraw the pixels touched since the last settle once more
    *   (0 disables). One pen pass covers 99.2% of a pixel, so ~0.8% of the old colour would otherwise remain.
+   *   repairMs: once the pipeline has been idle this LONG (default 3000, 0 disables), re-send the current picture
+   *   over everything that changed since the last repair (docs/perf.md "Idle repair"): the settle pass only
+   *   revisits recently-touched pixels, so older ghosts would otherwise never be healed.
    *   maxWindow: most frames we leave unacked whatever ring the project announces (default: K-1; 1 = never pipeline)
    *   speculate: also capture while the window is full (default false, see #pump)
    */
@@ -47,6 +50,11 @@ export class LiveSession {
     this.captureTimeoutMs = opts.captureTimeoutMs ?? 8_000; // a lost screenshot reply must not freeze the session
     this.captureFailures = 0;
     this.settleMs = opts.settleMs ?? 600;
+    // IDLE REPAIR (docs/perf.md "Idle repair"): once the pipeline has been idle this long, re-send the
+    // current picture for every pixel that changed since the last repair (0 disables). The settle pass
+    // above only revisits the pixels of the most RECENT captures; pixels touched longer ago keep
+    // whatever ghost their one settle pass left, and ghosts accumulate ("disobedient pixels").
+    this.repairMs = opts.repairMs ?? 3000;
     this.log = opts.log ?? noop;
     // The bare `c` claim event (docs/claiming.md "Claim from within the project"): index.js passes a
     // callback when the claim gate is on; without one a bare `c` is simply ignored. Called at once
@@ -106,6 +114,15 @@ export class LiveSession {
     this.refineQueue = [];
     this.settleTimer = null;
     this.settlePasses = 0; // consecutive refine passes over the same touched set (k=2 needs 2, docs/small-mode.md)
+    // idle repair state (REPAIR_MS, docs/perf.md): what changed since the last repair, as a per-row
+    // interval set -- repairRows[y] = 1 marks row y dirty, repairMin/Max[y] are its changed x span
+    // (widened, never narrowed: the union of everything sent is what a repair re-draws). repairPixels
+    // is the marked region's size, for the whole-frame cap; repairTimer arms the idle repair.
+    this.repairRows = null; // Uint8Array(H)
+    this.repairMin = null; // Uint16Array(H)
+    this.repairMax = null; // Uint16Array(H)
+    this.repairPixels = 0;
+    this.repairTimer = null;
     this.chain = Promise.resolve();
     this.resizeChain = Promise.resolve(); // resizes and zoom changes run in order among themselves but never wait behind a slow navigation
     this.mouseQueue = []; // d / m / u / kd / ku in order, on their own queue (never behind a navigation); a pending `m` is replaced by a newer one
@@ -565,10 +582,11 @@ export class LiveSession {
     //    latency). With a one-frame window (old project) this is exactly "capture after the ack".
     if (this.needCapture && !this.capturing && !this.drainFirst && (this.#hasRoom() || this.speculate)) return void this.#capture(); // real changes always pre-empt the settle pass; drainFirst holds a mode-switch capture until in-flight frames are acked
     if (this.capturing) return;
-    // 3. idle: the settle pass
+    // 3. idle: the settle pass, then the (slower) idle repair
     while (this.refineQueue.length && this.#hasRoom()) this.#sendNext(this.refineQueue.shift(), false);
     if (this.refineQueue.length) return;
     this.#scheduleSettle();
+    this.#scheduleRepair();
   }
 
   // ------------------------------------------------------------------ settle pass
@@ -584,26 +602,61 @@ export class LiveSession {
     this.laterTimers.add(t);
   }
 
-  /** Remember which pixels need a second pass. A pen pass leaves ~0.8% of the OLD colour behind, so only pixels whose colour
-   *  changed by a lot matter: below SETTLE_MIN_DELTA per channel the ghost is under half a brightness level (docs/perf.md). */
+  /** Remember which pixels need a second pass, and which changed since the last repair. A pen pass leaves ~0.8% of the OLD
+   *  colour behind, so only pixels whose colour changed by a lot matter: below SETTLE_MIN_DELTA per channel the ghost is under
+   *  half a brightness level (docs/perf.md). Both trackers use the same delta filter. The settle `touched` map is cleared by
+   *  every settle pass; the repair row intervals are only cleared by a repair itself (or a full frame, which re-drew everything
+   *  at the current truth), so a repair covers ALL the accumulated ghosts, not just the recent ones. */
   #markTouched(runs, full, prev, next) {
-    if (this.settleMs <= 0) return;
+    const settleOn = this.settleMs > 0;
+    const repairOn = this.repairMs > 0;
+    if (!settleOn && !repairOn) return;
     const n = this.W * this.H;
-    if (!this.touched || this.touched.length !== n) this.touched = new Uint8Array(n);
-    if (full || !prev) {
-      this.touched.fill(1);
-      this.touchedAny = true;
-      return;
+    if (settleOn) {
+      if (!this.touched || this.touched.length !== n) this.touched = new Uint8Array(n);
+      if (full || !prev) {
+        this.touched.fill(1);
+        this.touchedAny = true;
+      }
     }
-    const t = this.touched;
+    if (repairOn) {
+      if (!this.repairRows || this.repairRows.length !== this.H) {
+        this.repairRows = new Uint8Array(this.H);
+        this.repairMin = new Uint16Array(this.H);
+        this.repairMax = new Uint16Array(this.H);
+      }
+      if (full || !prev) {
+        this.repairRows.fill(0);
+        this.repairPixels = 0;
+      }
+    }
+    if (full || !prev) return;
     for (const r of runs) {
       const base = r.y * this.W + r.x;
       for (let i = 0; i < r.w; i++) {
         const p = (base + i) * 3;
         const d = Math.max(Math.abs(prev[p] - next[p]), Math.abs(prev[p + 1] - next[p + 1]), Math.abs(prev[p + 2] - next[p + 2]));
-        if (d >= SETTLE_MIN_DELTA) {
-          t[base + i] = 1;
+        if (d < SETTLE_MIN_DELTA) continue;
+        if (settleOn && !this.touched[base + i]) {
+          this.touched[base + i] = 1;
           this.touchedAny = true;
+        }
+        if (repairOn && !this.repairRows[r.y]) {
+          // first changed pixel of the row: open its interval
+          this.repairRows[r.y] = 1;
+          this.repairMin[r.y] = r.x + i;
+          this.repairMax[r.y] = r.x + i;
+          this.repairPixels++;
+        } else if (repairOn) {
+          // widen the row's interval; pixels already inside it add nothing (the region, not the pixels, is tracked)
+          if (r.x + i < this.repairMin[r.y]) {
+            this.repairPixels += this.repairMin[r.y] - (r.x + i);
+            this.repairMin[r.y] = r.x + i;
+          }
+          if (r.x + i > this.repairMax[r.y]) {
+            this.repairPixels += (r.x + i) - this.repairMax[r.y];
+            this.repairMax[r.y] = r.x + i;
+          }
         }
       }
     }
@@ -612,10 +665,16 @@ export class LiveSession {
   #clearSettle() {
     clearTimeout(this.settleTimer);
     this.settleTimer = null;
+    clearTimeout(this.repairTimer);
+    this.repairTimer = null;
     this.refineQueue = [];
     this.touched?.fill(0);
     this.touchedAny = false;
     this.settlePasses = 0;
+    // every caller is a full-truth reset point (restart, resync, resize, ack timeout, session gone): the
+    // next frame is a full one, which re-draws everything and re-arms the repair tracker from scratch.
+    this.repairRows?.fill(0);
+    this.repairPixels = 0;
   }
 
   #scheduleSettle() {
@@ -671,6 +730,72 @@ export class LiveSession {
     }
     this.refineQueue = encodeFrames({ W, H, runs, clear: false, maxDigits: this.maxDigits, endOfBatch: this.frameGroups });
     this.log(`settle: ${runs.length} runs -> ${this.refineQueue.length} frame(s)`);
+  }
+
+  // ------------------------------------------------------------------ idle repair (REPAIR_MS)
+
+  /** Arm the idle repair: fire once the pipeline has been quiet for REPAIR_MS. Like the settle timer,
+   *  it is cleared by every frame that goes out and re-armed by the next idle #pump, so it measures
+   *  idleness from the LAST frame. A pass is skipped (and re-armed later) whenever anything is still
+   *  in flight, queued, capturing, or waiting to be drawn: idle = everything acked and nothing pending. */
+  #scheduleRepair() {
+    if (this.repairMs <= 0 || this.repairPixels === 0 || this.repairTimer) return;
+    this.repairTimer = setTimeout(() => {
+      this.repairTimer = null;
+      if (this.closed || this.inFlight || this.queue.length || this.needCapture || this.capturing || this.refineQueue.length) return;
+      this.#buildRepair();
+      this.#pump();
+    }, this.repairMs);
+  }
+
+  /** Re-send the CURRENT picture (`this.sent`) over the region that changed since the last repair, as
+   *  ordinary frames through `refineQueue` (the ring window is respected, and a fresh capture replaces
+   *  whatever is still unsent, exactly like the settle pass). One pass coalesces every idle repair: the
+   *  tracker is cleared here; whatever the page does next is marked anew. When the marked region is most
+   *  of the frame (the ~60% cap) a region pass would cost more than the whole picture and repeat after
+   *  every idle, so the WHOLE frame goes out once instead. The client draws it as a normal frame. */
+  #buildRepair() {
+    const { W, H, sent } = this;
+    const rows = this.repairRows;
+    if (!sent || !rows || sent.length !== W * H * 3) {
+      // the picture was reset (resize / resync / session gone) and not re-captured yet: nothing valid to re-send
+      if (rows) rows.fill(0);
+      this.repairPixels = 0;
+      return;
+    }
+    const min = this.repairMin;
+    const max = this.repairMax;
+    const region = this.repairPixels;
+    let runs;
+    if (region > W * H * 0.6) {
+      runs = fullFrameRuns(sent, W, H);
+    } else {
+      runs = [];
+      for (let y = 0; y < H; y++) {
+        if (!rows[y]) continue;
+        let x = min[y];
+        const xEnd = max[y];
+        while (x <= xEnd) {
+          let p = (y * W + x) * 3;
+          const r = sent[p];
+          const g = sent[p + 1];
+          const b = sent[p + 2];
+          const start = x;
+          x++;
+          while (x <= xEnd) {
+            p = (y * W + x) * 3;
+            if (sent[p] !== r || sent[p + 1] !== g || sent[p + 2] !== b) break;
+            x++;
+          }
+          runs.push({ x: start, y, w: x - start, rgb: (r << 16) | (g << 8) | b });
+        }
+      }
+    }
+    rows.fill(0);
+    this.repairPixels = 0;
+    if (!runs.length) return;
+    this.refineQueue = encodeFrames({ W, H, runs, clear: false, maxDigits: this.maxDigits, endOfBatch: this.frameGroups });
+    this.log(`repair: ${region} px in ${runs.length} run(s) -> ${this.refineQueue.length} frame(s)`);
   }
 
   // ------------------------------------------------------------------ capture
@@ -743,6 +868,8 @@ export class LiveSession {
         this.refineQueue = []; // anything unsent was drawn from the previous picture: stale now
         clearTimeout(this.settleTimer);
         this.settleTimer = null;
+        clearTimeout(this.repairTimer);
+        this.repairTimer = null;
         this.#markTouched(runs, full, prevPicture, pic);
         this.settlePasses = 0;
         this.log(`capture: ${full ? 'full' : whole ? 'whole' : 'diff'} ${runs.length} runs -> ${payloads.length} frame(s)`);
@@ -760,6 +887,8 @@ export class LiveSession {
   #sendNext(payload, fromQueue) {
     clearTimeout(this.settleTimer);
     this.settleTimer = null;
+    clearTimeout(this.repairTimer); // a frame just went out: idle (and the repair's quiet window) starts over
+    this.repairTimer = null;
     this.seq++;
     if (fromQueue && this.fullQueued > 0 && --this.fullQueued === 0) this.fullEndSeq = this.seq;
     this.stats.frames++;
@@ -781,6 +910,7 @@ export class LiveSession {
     clearTimeout(this.ackTimer);
     this.ackTimer = null;
     clearTimeout(this.settleTimer);
+    clearTimeout(this.repairTimer);
     clearTimeout(this.drainTimer);
     this.drainTimer = null;
     for (const t of this.laterTimers) clearTimeout(t);
