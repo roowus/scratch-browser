@@ -4,17 +4,19 @@ The server hosts private headless-Chromium sessions, one per connection. For a P
 the question is not "who has the password" (see the two postures below) but "who gets one of the
 few slots". The claim gate answers both: a small web page hands out temporary, personal links, and
 the WebSocket server admits only connections that carry one. (There is a fourth door for visitors
-who never leave the project's PUBLIC links — the claim bridge, [docs/scratch-bridge.md](scratch-bridge.md),
-which relays the handshake through the cloud variables of the PLAIN `turbowarp.org/<id>` and
-`scratch.mit.edu/projects/<id>` pages.)
+who never leave the project's PLAIN public link — the claim bridge,
+[docs/scratch-bridge.md](scratch-bridge.md), which relays the handshake through the cloud variables
+of `turbowarp.org/<id>` with no `cloud_host`. On scratch.mit.edu there is no claiming at all any
+more: the page shows the "Run the browser on TurboWarp" instruction screen.)
 
 ## The two interfaces (the shipped flow)
 
-- **CLAIM = the project WITHOUT a cloud host.** Plain `turbowarp.org/1452639247` and
-  `https://scratch.mit.edu/projects/1452639247`. Loading either runs the claim screen: the project
-  writes a claim request to `☁ cq` and the bridge (listening on TurboWarp's default cloud AND on
-  Scratch's clouddata) answers with the two personal links in the `copy_link` monitor. The `/claim`
-  page is the second claim door (2 h TTL); the bridge-minted keys live 30 minutes (anti-hogging).
+- **CLAIM = the project WITHOUT a cloud host.** Plain `turbowarp.org/1452639247`. Loading it runs
+  the claim thread: the project writes a claim request to `☁ cq` and the bridge (listening on
+  TurboWarp's default cloud) answers with the two personal links in the `copy_link` monitor. The
+  `/claim` page is the second claim door (2 h TTL); the bridge-minted keys live 30 minutes
+  (anti-hogging). Scratch's project page is NOT a claim interface: its cloud reaches nothing
+  useful, so it shows the instruction screen instead.
 - **USE = the project WITH the cloud host.** `turbowarp.org/1452639247?cloud_host=wss://<key>.scratch-browser.roow.us`
   (plus the `extension=` URLs) — only for browsing with an ALREADY-CLAIMED key; the key travels in
   the hostname.
@@ -186,7 +188,7 @@ finally gets admitted answers it and the user sees the link appear.
 | `AUTO_CLAIM_TTL_MIN` | `0` (off) | With `CLAIMS=1`: minutes an AUTO-MINTED token lives (the anti-hogging window). The shipped default `0` = auto-claim OFF (a keyless connection to the cloud host is refused like a bad token; claiming happens exclusively through the bridge on the plain links and the `/claim` page). Set it to run the alternative zero-click flow. |
 | `TURBOWARP_PROJECT_ID` | `1452639247` | The project in the TurboWarp share links (`turbowarp.org/<id>?cloud_host=wss://<token>.<WILDCARD_BASE>`) sent with every minted claim. |
 | `PUBLIC_URL`         | unset   | With `CLAIMS=1`: scheme + host for the mirror links minted by the auto-claim and the `c` event (e.g. `https://browser.example.com`). Default: the connection's Host header (`http://`, or `https://` behind a proxy that sends `x-forwarded-proto`). |
-| `BRIDGE_SECRET`      | unset   | With `CLAIMS=1`: when set, `POST /bridge/mint` with that secret (the Scratch-cloud claim bridge, [docs/scratch-bridge.md](scratch-bridge.md)) mints from this store — same capacity, a shorter per-mint TTL. Unset or wrong: the endpoint is 404. |
+| `BRIDGE_SECRET`      | unset   | With `CLAIMS=1`: when set, `POST /bridge/mint` with that secret (the claim bridge, [docs/scratch-bridge.md](scratch-bridge.md)) mints from this store — same capacity, a shorter per-mint TTL. Unset or wrong: the endpoint is 404. |
 | `MAX_SESSIONS`       | `4`     | Total sessions; size the container for it (docs/hosting.md).   |
 
 State is in memory only — a restart forgets every token, which is fine: links are ephemeral by

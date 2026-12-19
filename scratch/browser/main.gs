@@ -42,6 +42,10 @@ proc tunables {
     MISMATCH_SECS = 2;      # s of wrong-size frames before the project re-requests its size
     FALLBACK_SECS = 6;      # s without a frame -> "open in TurboWarp" screen
     tw_link = "turbowarp.org/1452639247";   # the real project: the fallback screen sends people to TurboWarp
+    tw_link_full = "turbowarp.org/1452639247?cloud_host=wss://scratch-browser.roow.us";
+                                            # the SAME project WITH the cloud host baked in (the Scratch
+                                            # instruction screen + its copy_link list monitor): a visitor
+                                            # copies THIS and lands in the working browser with zero config
     MOVE_MIN = 2;           # scene px: a mouse move is sent (`m`) when x or y differs by this much from the last position sent
     MOVE_PERIOD = 0.06;     # s: at most one `m` per this long
     HAT_GRACE = 0.25;       # s: a hat click this much newer than the last press the poll saw was missed by the poll, see mouse_poll
@@ -102,8 +106,9 @@ var last_is_ack = 0;
 var last_written = 0;      # (read of `ev` so goboscript keeps the variable)
 list evk_q;                # rolling list of the last 8 KEY events (kd / ku), written to the cloud variable `evk`
 var last_writtenk = 0;     # (read of `evk` so goboscript keeps the variable)
-list copy_link;            # Scratch instruction screen: holds tw_link so its MONITOR (added by the bake,
-                           # visible at the bottom) shows the link as selectable, copyable DOM text
+list copy_link;            # the instruction screen's list: on the Scratch build its MONITOR (added by
+                           # the bake, visible at the bottom) shows the full TurboWarp link as
+                           # selectable, copyable DOM text; on TurboWarp the claim paths rebuild it
 
 # Key tracking (key_poll): every key we can send kd / ku for, with its state, parallel lists.
 #   0 = up (nothing sent for the current press), 1 = down, kd sent (a ku will follow),
@@ -203,10 +208,12 @@ var demo_go = 0;             # set by the click hat / the space key: advance the
 var demo_st = "";           # the fake page's URL shown in the field (the cloud variable `st` is never written)
 
 # ---- Scratch-cloud claim bridge (docs/scratch-bridge.md) ---------------------------------------------
-# On scratch.mit.edu (tw_ok == 0) the cloud variables reach Scratch's own clouddata only -- and
-# through it, the BRIDGE running on the server's VPS under the operator's Scratch account. The
-# project writes ONE encoded claim request to `cq` and polls `cr` for the answer; the links that
-# come back land in the `copy_link` list monitor (selectable DOM text on scratch.mit.edu too).
+# On PLAIN TurboWarp (tw_ok == 1, no cloud_host) the cloud variables reach TurboWarp's DEFAULT
+# cloud for Scratch-id projects (clouddata.turbowarp.org), where the BRIDGE on the server's VPS
+# listens. The project writes ONE encoded claim request to `cq` and polls `cr` for the answer; the
+# links that come back land in the `copy_link` list monitor. On scratch.mit.edu (tw_ok == 0) the
+# cloud can never reach anything useful, so there is NO claiming at all: the instruction screen
+# (draw_scratch_instructions) points visitors at the full TurboWarp link instead.
 # Everything crossing the cloud is DIGITS ONLY: every symbol of a message is a 2-digit code
 # (server/src/scratch-bridge-codec.js is the contract; the constants below are encode("...") of
 # the message keywords, generated from that table). Scratch's 10-cloud-variable cap: this uses
@@ -574,9 +581,9 @@ proc draw_chrome {
 # launch (sessions are limited, the server may be restarting), so it speaks to a normal user: what
 # happened, that it retries by itself, and what to do if it does not clear. The server's own status
 # line ("server full (4/4 sessions in use)", "loading 40% ...") is shown live at the bottom -- it is
-# the one thing that tells busy and broken apart. (The scratch.mit.edu counterpart is the LIVE claim
-# screen, draw_scratch_screen -- docs/scratch-bridge.md; the old static "run it on TurboWarp" screen
-# it replaced made no sense once the bridge hands out session links through Scratch's own cloud.)
+# the one thing that tells busy and broken apart. (The scratch.mit.edu counterpart is the static
+# instruction screen, draw_scratch_instructions: Scratch's cloud reaches nothing useful, so there
+# the project simply points visitors at the full TurboWarp link.)
 proc show_fallback {
     fallback = 1;
     erase_all;
@@ -690,29 +697,43 @@ on "demo" {
     }
 }
 
-# ----------------------------- scratch.mit.edu claim screen (docs/scratch-bridge.md) ------------------
-# The old "Run the browser on TurboWarp" static screen is REPLACED by a live claim: the project
-# asks the bridge through Scratch's own cloud variables and shows the two personal links in the
-# `copy_link` list monitor (the ONE selectable-text place on the Scratch player). The screen is
-# drawn with the same pen + font machinery as everything else; the monitor carries the links.
+# ------------------- scratch.mit.edu instruction screen (docs/scratch-bridge.md) -----------------------
+# On Scratch the cloud variables can never reach the browser server (Scratch's clouddata is
+# numeric-only and goes nowhere useful), and claiming through the bridge was DROPPED (it needed a
+# Scratch account on the server side and fought Scratch's anti-bot the whole way). The screen is
+# therefore a plain pointer: the full TurboWarp link -- WITH the cloud host baked in -- lives in
+# the `copy_link` list monitor (the ONE selectable, copyable text place on the Scratch player), so
+# a visitor copies it, opens it, and lands in the working browser with zero configuration.
+
+proc draw_scratch_instructions {
+    erase_all;
+    fill -60, 0, STAGE_W + 120, STAGE_H, C_FALLBACK;
+    text_center 150, "Run the browser on TurboWarp", 2;
+    text_center 210, "Copy the link below, then open it in", 1;
+    text_center 234, "your browser.", 1;
+    # the copy_link monitor sits at the bottom left (y 276..352, injected by the bake): leave its band clear
+    text_center 372, "The browser runs there automatically -", 1;
+    text_center 396, "no setup needed.", 1;
+    text_center 430, "Sound works there too.", 1;
+}
+
+# ------------------- plain-TurboWarp claim screen (docs/scratch-bridge.md) -----------------------------
+# On PLAIN TurboWarp (no cloud_host) the claim thread talks to the bridge through TurboWarp's
+# default cloud; when the bridge ANSWERS, this screen takes over the stage and the two personal
+# links appear in the `copy_link` list monitor. Never drawn on Scratch (no claiming there) and
+# never on a cloud_host TurboWarp (that visitor is already connected to our server).
 
 proc draw_scratch_screen {
-    if tw_ok == 1 {
-        cq_shown = 1;       # on TurboWarp this call means the bridge ANSWERED and the claim screen
-                            # took over the stage: the render loop must not paint the fallback
-                            # over it (cq_state alone cannot tell this -- it survives a green flag)
-    }
+    cq_shown = 1;           # this call means the bridge ANSWERED and the claim screen took over the
+                            # stage: the render loop must not paint the fallback over it (cq_state
+                            # alone cannot tell this -- it survives a green flag)
     erase_all;
     fill -60, 0, STAGE_W + 120, STAGE_H, C_FALLBACK;
     text_center 150, "Get a browser session", 2;
     if cq_state == 1 {
         text_center 250, "claiming a session for you...", 1;
         text_center 300, "your links will appear in the list below.", 1;
-        if tw_ok == 0 {
-            text_center 340, "nothing happening? make sure you are signed in to scratch.", 1;
-        } else {
-            text_center 340, "nothing happening? reload in a minute.", 1;
-        }
+        text_center 340, "nothing happening? reload in a minute.", 1;
     } elif cq_state == 2 {
         text_center 250, "your links are in the list - open one", 2;
         text_center 310, "the first opens the browser on turbowarp;", 1;
@@ -731,12 +752,6 @@ proc draw_scratch_screen {
         }
     } else {
         text_center 250, "claiming a session for you...", 1;
-    }
-    # The bridge may be offline entirely: the old advice still holds (never selectable, but honest).
-    # Scratch only: on PLAIN TurboWarp the visitor is already AT tw_link (the claim screen there IS
-    # the real thing waiting for the bridge), so the line would tell them where they already are.
-    if tw_ok == 0 {
-        text 12, 690, "no bridge? the real thing also runs at " & tw_link, 1, 118, 0;
     }
 }
 
@@ -832,12 +847,6 @@ proc cq_restart {
     cq_t = 0;
     cq_state = 1;
     cq_show_list "claiming a session...", "";
-    if tw_ok == 0 {
-        draw_scratch_screen;    # Scratch: the claim screen owns the stage. On TurboWarp the
-                                # stage keeps its own waiting screens (the fallback at 6 s); the
-                                # claim screen takes over there only when the bridge ANSWERS
-                                # (cr_handle), so a cloud_host TurboWarp never flashes it.
-    }
     cq_send;
 }
 
@@ -1217,14 +1226,15 @@ onflag {
     last = seq;                     # ignore a frame left over from an earlier run; the server answers our hello
     reset_timer;
     if tw_ok == 0 {
-        # scratch.mit.edu: browsing through a companion server is impossible here, but the claim
-        # BRIDGE is reachable through Scratch's own cloud variables: draw the claim screen now and
-        # let the claim thread (docs/scratch-bridge.md) run the handshake. cq_state = 0 makes the
-        # claim thread's very first pass send the request.
-        cq_state = 0;
+        # scratch.mit.edu: NO claiming at all (the bridge path was dropped -- Scratch's cloud can
+        # never reach the server, and the bridge no longer keeps a Scratch session). The
+        # instruction screen owns the stage and the copy_link monitor carries the FULL TurboWarp
+        # link (cloud host included) as selectable DOM text: copy, open, browse.
         fallback = 1;
-        monitor_show;           # the claim screen owns the stage; the monitor shows with it
-        draw_scratch_screen;
+        delete copy_link;
+        add tw_link_full to copy_link;
+        monitor_show;           # the bake also ships the monitor visible; keep the runtime state in step
+        draw_scratch_instructions;
     }
     send_hello;
     forever {
@@ -1316,9 +1326,9 @@ onflag {
                 }
             }
             if tw_ok == 0 or timer() > FALLBACK_SECS {
-                # On Scratch the claim screen owns the stage (fallback was set to 1 at the flag).
-                # On TurboWarp the fallback appears after FALLBACK_SECS -- UNLESS the bridge has
-                # already ANSWERED the early claim during THIS RUN (cq_shown): then the claim
+                # On Scratch the instruction screen owns the stage (fallback was set to 1 at the
+                # flag). On TurboWarp the fallback appears after FALLBACK_SECS -- UNLESS the bridge
+                # has already ANSWERED the early claim during THIS RUN (cq_shown): then the claim
                 # screen owns the stage and must not be painted over. (cq_state alone cannot tell:
                 # it survives a green flag -- a reloaded plain-TurboWarp page with links from the
                 # previous run must still get its fallback screen.)
@@ -1341,10 +1351,8 @@ onflag {
         if tw_ok == 1 and (link != my_link or l2 != my_l2) {
             my_link = link;         # the server minted (or refreshed) our personal link (☁ link, docs/claiming.md)
                                     # TurboWarp ONLY: on scratch.mit.edu ☁ link never carries anything (it stays
-                                    # "0"), and this delete + add would clobber the claim screen's managed
-                                    # monitor contents (cq_show_list owns the list there) -- the "0" also
-                                    # raced the claim thread's own delete + add. The claim thread owns
-                                    # copy_link on Scratch (docs/scratch-bridge.md).
+                                    # "0"), and this delete + add would clobber the instruction screen's
+                                    # monitor contents (the full link the visitor is meant to copy).
             my_l2 = l2;             # the mint's SECOND link (☁ l2), the TurboWarp share link -- the same
                                     # claimLinks frame carries both; TurboWarp applies one frame in one
                                     # task, so both are fresh here
@@ -1909,28 +1917,24 @@ onflag {
     }
 }
 
-# --------------------------------- thread D: the claim loop (Scratch + plain TurboWarp) ------------------
+# --------------------------------- thread D: the claim loop (PLAIN TurboWarp only) -----------------------
 # Writes the encoded claim request to `cq`, polls `cr` for the bridge's answer, fills the copy_link
-# monitor (docs/scratch-bridge.md). TWO hosts run it:
-#   - scratch.mit.edu (tw_ok == 0): always -- the cloud variables reach Scratch's clouddata, where
-#     the BRIDGE listens.
-#   - PLAIN TurboWarp, turbowarp.org/<id> with NO cloud_host (tw_ok == 1, st idle): there the
-#     variables reach TurboWarp's DEFAULT cloud for Scratch-id projects
-#     (clouddata.turbowarp.org), which the bridge listens to as well -- claiming a session for
-#     visitors who never leave turbowarp.org.
-# The gate is `got_frame == 0` (no server has ever sent us a frame) plus an idle st, NOT the
-# fallback screen: the claim request is written the MOMENT the flag runs, not after the 6 s
-# FALLBACK_SECS timeout -- measured live, a plain-TurboWarp claim used to take ~11 s end to end
-# (6 s waiting for the fallback + ~1 s bridge reaction + ~4 x 1.1 s paced answer writes), and the
-# first 6 s were pure dead waiting. The request is harmless everywhere else: on TurboWarp WITH a
-# cloud_host the cq write goes to OUR server, which ignores it (claiming never happens there --
-# the separation the shipped flow is built on); a refusal (busy / needs a fresh session) sets st
-# to its reason, which stops the thread; frames flowing set got_frame = 1, which stops it too.
+# monitor (docs/scratch-bridge.md). ONE host runs it:
+#   - PLAIN TurboWarp, turbowarp.org/<id> with NO cloud_host (tw_ok == 1): there the variables
+#     reach TurboWarp's DEFAULT cloud for Scratch-id projects (clouddata.turbowarp.org), which the
+#     bridge listens to -- claiming a session for visitors who never leave turbowarp.org.
+# On scratch.mit.edu the loop never runs: claiming was dropped there (tw_ok == 0 gets the static
+# instruction screen instead), and on a cloud_host TurboWarp the cq write would go to OUR server,
+# which ignores it (claiming never happens through the use interface). The gate is `got_frame == 0`
+# (no server has ever sent us a frame) plus an idle st, NOT the fallback screen: the claim request
+# is written the MOMENT the flag runs, not after the 6 s FALLBACK_SECS timeout -- measured live, a
+# plain-TurboWarp claim used to take ~11 s end to end (6 s waiting for the fallback + ~1 s bridge
+# reaction + ~4 x 1.1 s paced answer writes), and the first 6 s were pure dead waiting. A refusal
+# (busy / needs a fresh session) sets st to its reason, which stops the thread; frames flowing set
+# got_frame = 1, which stops it too.
 onflag {
     forever {
-        if tw_ok == 0 {
-            scratch_claim;
-        } elif got_frame == 0 and (st == "" or st == "0" or st == "waiting for the project...") {
+        if tw_ok == 1 and got_frame == 0 and (st == "" or st == "0" or st == "waiting for the project...") {
             scratch_claim;
         }
         wait 0.1;

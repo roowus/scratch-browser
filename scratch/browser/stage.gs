@@ -12,19 +12,19 @@ costumes "blank.svg";
 #   l2                  : server -> project, the SECOND link of the same minted claim: the TurboWarp
 #                         share link with the token in the hostname (cloud_host + the /ext extension
 #                         parameters). The monitor lists it BEFORE the mirror link. Not sent without a
-#                         configured WILDCARD_BASE, and never on scratch.mit.edu (there the bridge owns
-#                         the links via cq/cr) -- so on Scratch this variable just sits empty; see the
-#                         cloud budget note below and docs/scratch-bridge.md.
+#                         configured WILDCARD_BASE -- on scratch.mit.edu nothing ever sends it (no
+#                         claiming there at all); see the cloud budget note and docs/scratch-bridge.md.
 #   cq, cr              : the Scratch-cloud claim bridge (docs/scratch-bridge.md), used ONLY on
-#                         scratch.mit.edu: cq carries the visitor's encoded claim request to the bridge,
-#                         cr carries the bridge's encoded answer (the two links) back. Encoded digit
-#                         pairs only -- Scratch's cloud strips letters, and every cloud message here is
-#                         digits by construction (server/src/scratch-bridge-codec.js is the contract).
+#                         PLAIN TurboWarp (turbowarp.org/<id> with NO cloud_host): cq carries the
+#                         visitor's encoded claim request to the bridge, cr carries the bridge's
+#                         encoded answer (the two links) back. On scratch.mit.edu the project never
+#                         touches them (the instruction screen replaced claiming there). Encoded
+#                         digit pairs only -- Scratch's cloud strips letters, and every cloud message
+#                         here is digits by construction (server/src/scratch-bridge-codec.js is the
+#                         contract).
 # Scratch allows 10 cloud variables per project; the TURBOWARP pipeline is 9 (f0 f1 f2 seq ev evk st
-# link l2) and cq/cr are the Scratch bridge's two: 11 declared in total. TurboWarp (where l2 is the
-# one that matters) has no such cap, but the plain-Scratch DELIVERABLE needs l2 demoted to a normal
-# variable before it can be uploaded (Scratch refuses an 11th cloud variable) -- a one-line change in
-# the deliverable bake, next to the extension stripping (docs/scratch-bridge.md "cloud-variable budget").
+# link l2) and cq/cr are the plain-TurboWarp bridge's two: 11 declared in total. TurboWarp (where l2
+# and cq/cr are the ones that matter) has no such cap; the Scratch upload carries the same project.
 # The ring CANNOT grow beyond 3 slots.
 cloud f0;
 cloud f1;

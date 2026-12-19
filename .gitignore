@@ -2,3 +2,4 @@ node_modules/
 *.sb3
 .DS_Store
 player/
+tools/bridge-py/__pycache__/

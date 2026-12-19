@@ -1,15 +1,19 @@
 // The Scratch-cloud claim flow (docs/scratch-bridge.md), driven in a HEADLESS scratch-vm: the
-// headless VM is NOT TurboWarp, so $tw_is_turbowarp is false and the project's claim thread runs
-// exactly like it will on scratch.mit.edu. The test plays the BRIDGE's side: reads the encoded
-// `cq` claim request, answers on `cr` (TurboWarp link chunks, then mirror chunks), and asserts
-// the two decoded links land in `copy_link` in order, the busy answer shows, and a stale answer
-// for a different nonce is ignored.
+// headless VM is NOT TurboWarp, so $tw_is_turbowarp is false and the project runs its SCRATCH
+// mode -- which since the claim-flow DROP is a static instruction screen (the full TurboWarp link
+// in the copy_link monitor, no cq writes at all). The claim machinery (cq/cr, the bridge's
+// handshake) survives ONLY on PLAIN TurboWarp, so those scenarios are driven by setting tw_ok = 1
+// (as the headless-VM stand-in for turbowarp.org/<id> with no cloud_host) and playing the
+// BRIDGE's side: read the encoded `cq` claim request, answer on `cr` (TurboWarp link chunks, then
+// mirror chunks), and assert the two decoded links land in `copy_link` in order, the busy answer
+// shows, and a stale answer for a different nonce is ignored.
 //
 // Needs a scratch-vm install (no npm dep of this repo): SCRATCHVM_MODULES (default
 // /tmp/scratchvm-test/node_modules, the path scripts/run-local.sh and /tmp/probe/checkload.cjs
 // use). The whole file is SKIPPED when it is missing -- the codec/bridge side of the contract is
 // covered by server/test regardless.
 import test from 'node:test';
+import { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,6 +23,11 @@ import { buildBrowserProject } from './sb3.mjs';
 
 const VM_MODULES = process.env.SCRATCHVM_MODULES ?? '/tmp/scratchvm-test/node_modules';
 const vmAvailable = fs.existsSync(path.join(VM_MODULES, 'scratch-vm'));
+
+// A headless scratch-vm keeps handles open even after stopAll + dispose (its stepping interval and
+// worker pool survive), so the node --test child never exits on its own and the suite hangs AFTER
+// the last result is printed. Once the tests are done, leave explicitly.
+after(() => setTimeout(() => process.exit(0), 100));
 
 const runClaimFlow = async (t) => {
   // scratch-vm is a CommonJS install; anchor a require at its node_modules (like /tmp/probe/checkload.cjs).
@@ -58,7 +67,10 @@ const runClaimFlow = async (t) => {
   }
   const vm = new VirtualMachine();
   t.after(() => {
+    // stopAll stops the threads; dispose ALSO clears the runtime's stepping interval, which would
+    // otherwise keep the node --test child process alive forever (the suite hung at exit without it).
     try { vm.stopAll(); } catch { /* already stopped */ }
+    try { vm.dispose(); } catch { /* already disposed */ }
   });
   await vm.loadProject(sb3);
   vm.start();
@@ -90,20 +102,38 @@ const runClaimFlow = async (t) => {
   return { vm, codec, get, set, monitorVisible, wait };
 };
 
-test('scratch claim: cq carries a valid encoded claim request the bridge can parse', { skip: !vmAvailable && 'no scratch-vm install (SCRATCHVM_MODULES)' }, async (t) => {
-  const { codec, get, monitorVisible, wait } = await runClaimFlow(t);
-  await wait(700);
-  // The claim goes out IMMEDIATELY on the flag (user-reported ~11 s plain-TurboWarp claims started
-  // with 6 s of dead waiting before the first cq write; the request is harmless everywhere else).
-  const claim = codec.parseClaimRequest(get('☁ cq'));
-  assert.ok(claim, `cq is a parseable claim request already at ~0.7 s: ${JSON.stringify(get('☁ cq'))}`);
-  assert.match(claim.nonce, /^[1-9][0-9]{7}$/);
-  assert.equal(monitorVisible(), true, 'the copy_link monitor is SHOWN while claiming');
+// SCRATCH mode (tw_ok == 0): the instruction screen. NO claiming at all -- no cq write, the
+// monitor carries the FULL TurboWarp link (cloud host baked in) from the flag, visible.
+test('scratch mode: the instruction screen carries the full link in the monitor and never writes cq', { skip: !vmAvailable && 'no scratch-vm install (SCRATCHVM_MODULES)' }, async (t) => {
+  const { get, monitorVisible, wait } = await runClaimFlow(t);
+  await wait(1000);
+  assert.equal(monitorVisible(), true, 'the copy_link monitor is SHOWN on the instruction screen');
+  assert.deepEqual(
+    [...(get('copy_link') ?? [])],
+    ['turbowarp.org/1452639247?cloud_host=wss://scratch-browser.roow.us'],
+    'the monitor holds the full TurboWarp link (cloud host included) -- copy, open, browse',
+  );
+  const cq = get('☁ cq');
+  assert.ok(String(cq) === '0' || cq === '' || cq == null, `no claim request was written (cq = ${JSON.stringify(cq)})`);
 });
 
-test('scratch claim: link + mirror answers decode into copy_link in order, state -> 2', { skip: !vmAvailable && 'no scratch-vm install (SCRATCHVM_MODULES)' }, async (t) => {
-  const { codec, get, set, wait } = await runClaimFlow(t);
-  await wait(1500);
+// PLAIN-TurboWarp mode (tw_ok == 1): the claim thread runs. The scenarios below pin the answer
+// side (decoding, chunking, busy shapes, nonce matching) through that surviving path.
+const runPlainClaim = async (t) => {
+  const ctx = await runClaimFlow(t);
+  await ctx.wait(500);   // let the flag-time scratch-mode screen settle (the headless VM is scratch-like)
+  ctx.set('tw_ok', 1);   // NOW pretend this run is on PLAIN turbowarp.org (a real plain-TW load has
+  ctx.set('cq_state', 0); // tw_ok = 1 from the flag; resetting here simulates that fresh load exactly)
+  ctx.set('☁ cq', '0');
+  ctx.set('☁ st', '0');  // idle: no server has ever said anything on TurboWarp's default cloud
+  await ctx.wait(1000);  // the claim thread writes the request at once
+  const parsed = ctx.codec.parseClaimRequest(ctx.get('☁ cq'));
+  assert.ok(parsed, `cq was written on plain TurboWarp: ${JSON.stringify(ctx.get('☁ cq'))}`);
+  return ctx;
+};
+
+test('plain TurboWarp claim: link + mirror answers decode into copy_link in order, state -> 2', { skip: !vmAvailable && 'no scratch-vm install (SCRATCHVM_MODULES)' }, async (t) => {
+  const { codec, get, set, wait } = await runPlainClaim(t);
   const { nonce } = codec.parseClaimRequest(get('☁ cq'));
   // The link is LONG on purpose: long enough that chunks 1 and 2 are BOTH exactly 256 digits.
   // That is the real bridge's shape for the production link, and it once exposed a live bug: the
@@ -125,9 +155,8 @@ test('scratch claim: link + mirror answers decode into copy_link in order, state
   assert.equal(get('cq_state'), 2, 'the screen shows the success state');
 });
 
-test('scratch claim: the busy answer sets the busy state and the monitor says so (no links invented)', { skip: !vmAvailable && 'no scratch-vm install (SCRATCHVM_MODULES)' }, async (t) => {
-  const { codec, get, set, monitorVisible, wait } = await runClaimFlow(t);
-  await wait(1500);
+test('plain TurboWarp claim: the busy answer sets the busy state and the monitor says so (no links invented)', { skip: !vmAvailable && 'no scratch-vm install (SCRATCHVM_MODULES)' }, async (t) => {
+  const { codec, get, set, monitorVisible, wait } = await runPlainClaim(t);
   const { nonce } = codec.parseClaimRequest(get('☁ cq'));
   // The COUNTED busy answer (the 36-digit shape the bridge now sends, docs/scratch-bridge.md):
   // the screen says the server's own slot counts plus the ~30 s retry hint.
@@ -144,9 +173,8 @@ test('scratch claim: the busy answer sets the busy state and the monitor says so
   assert.deepEqual([...(get('copy_link') ?? [])], ['all sessions are busy - try later'], 'legacy busy: the old generic wording');
 });
 
-test('scratch claim: a malformed counted busy answer is ignored, never half-parsed', { skip: !vmAvailable && 'no scratch-vm install (SCRATCHVM_MODULES)' }, async (t) => {
-  const { codec, get, set, wait } = await runClaimFlow(t);
-  await wait(1500);
+test('plain TurboWarp claim: a malformed counted busy answer is ignored, never half-parsed', { skip: !vmAvailable && 'no scratch-vm install (SCRATCHVM_MODULES)' }, async (t) => {
+  const { codec, get, set, wait } = await runPlainClaim(t);
   const { nonce } = codec.parseClaimRequest(get('☁ cq'));
   // keyword + nonce + only ONE count field + trailing comma: wrong length, no branch matches.
   set('☁ cr', codec.encode(`busy,${nonce},2,`));
@@ -159,9 +187,8 @@ test('scratch claim: a malformed counted busy answer is ignored, never half-pars
   assert.deepEqual([...(get('copy_link') ?? [])], ['1/4 sessions free - try again in ~30 s']);
 });
 
-test('scratch claim: an answer for ANOTHER visitor nonce is ignored while we wait', { skip: !vmAvailable && 'no scratch-vm install (SCRATCHVM_MODULES)' }, async (t) => {
-  const { codec, get, set, wait } = await runClaimFlow(t);
-  await wait(1500);
+test('plain TurboWarp claim: an answer for ANOTHER visitor nonce is ignored while we wait', { skip: !vmAvailable && 'no scratch-vm install (SCRATCHVM_MODULES)' }, async (t) => {
+  const { codec, get, set, wait } = await runPlainClaim(t);
   const { nonce } = codec.parseClaimRequest(get('☁ cq'));
   const stale = nonce === '11111111' ? '22222222' : '11111111';
   set('☁ cr', codec.encode(`busy,${stale}`));
@@ -181,9 +208,10 @@ test('scratch claim: an answer for ANOTHER visitor nonce is ignored while we wai
 // something (a busy/needs-a-fresh-link refusal from OUR cloud host), the thread must stay inert.
 test('plain TurboWarp claim: no session + idle st runs the same claim thread; a server refusal keeps it inert', { skip: !vmAvailable && 'no scratch-vm install (SCRATCHVM_MODULES)' }, async (t) => {
   const { codec, get, set, wait } = await runClaimFlow(t);
-  await wait(500);      // let the flag-time scratch-mode burst start (the headless VM is scratch-like)
-  set('tw_ok', 1);      // NOW pretend this run is on PLAIN turbowarp.org (a real plain-TW load has
-  set('cq_state', 0);   // tw_ok = 1 from the flag; resetting here simulates that fresh load exactly)
+  await wait(500);      // the flag-time scratch-mode screen settles (the headless VM is scratch-like;
+  set('tw_ok', 1);      // there is no claim burst there any more). NOW pretend this run is on PLAIN
+  set('cq_state', 0);   // turbowarp.org (a real plain-TW load has tw_ok = 1 from the flag; resetting
+                        // here simulates that fresh load exactly)
   set('☁ cq', '0');
   set('☁ st', '0');     // idle: no server has ever said anything on TurboWarp's default cloud
   await wait(1000);     // the claim thread's elif branch (fallback == 1, st idle) must fire

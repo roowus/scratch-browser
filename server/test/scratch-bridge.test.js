@@ -1,6 +1,6 @@
-// Integration test for the Scratch-cloud claim bridge (docs/scratch-bridge.md), with a MOCK Scratch
-// clouddata WebSocket server (the real one cannot be used from tests: no real login, no writes to a
-// live project). Everything else is real: the claim store, the /bridge/mint route, the codec, the
+// Integration test for the Scratch-cloud claim bridge (docs/scratch-bridge.md), with a MOCK
+// clouddata WebSocket server (the real one cannot be used from tests: no writes to a live
+// project). Everything else is real: the claim store, the /bridge/mint route, the codec, the
 // bridge's dedupe/pacing orchestration. The newline-terminated frame rule the REAL server enforces
 // is reproduced by the mock, so a bridge that forgets the "\n" fails here too.
 import test from 'node:test';
@@ -13,12 +13,11 @@ import {
 } from '../src/claim.js';
 import {
   createClaimRegistry, createWriteQueue, createBridge, createCloudClient, answersForClaim,
-  resolveScratchSession, CLOUD_DATA_URL, TW_CLOUD_URL, BROWSER_UA, CHANNEL_SCRATCH, CHANNEL_TW,
+  TW_CLOUD_URL, BROWSER_UA,
 } from '../src/scratch-bridge.js';
 import { encode, decode, parseAnswer, parseClaimRequest, createResponseCollector, MAX_CLOUD_VALUE } from '../src/scratch-bridge-codec.js';
 
-void CLOUD_DATA_URL; // documented default; the tests always inject their own URL
-void TW_CLOUD_URL;
+void TW_CLOUD_URL; // documented default; the tests always inject their own URL
 void BROWSER_UA;
 
 // -------------------------------------------------------------------------------------------- mock
@@ -181,11 +180,11 @@ test('bridge end to end: claim -> mint (real store) -> link + mirror answers -> 
     assert.equal(body.ok, true);
     return { ok: true, updates: claimLinks(body.token, { linkBase: 'https://scratch-browser.roow.us', wildcardBase: 'scratch-browser.roow.us', turboProjectId: '1452639247' }) };
   };
-  const bridge = createBridge({ registry, queue, mint, crVar: '☁ cr' });
+  const bridge = createBridge({ registry, send: (write) => queue.push(write), mint, crVar: '☁ cr' });
 
   const bridgeClient = createCloudClient({
-    cookie: 'scratchsessionsid=fake-test-session', user: 'BridgeAccount', projectId: '1452639247',
-    cqVar: '☁ cq', connectUrl: cloud.url, WebSocketImpl: WebSocket,
+    user: 'BridgeAccount', projectId: '1452639247',
+    cqVar: '☁ cq', connectUrl: cloud.url, WebSocketImpl: WebSocket, connectGraceMs: 0, // the simple mock replays nothing: no grace needed
     onClaimRequest: (nonce) => bridge.claim(nonce),
   });
   bridgeClient.open();
@@ -247,10 +246,10 @@ test('dedupe: a retried claim request mints exactly once', async () => {
     const body = await res.json();
     return { ok: true, updates: claimLinks(body.token, { linkBase: 'https://x.example', wildcardBase: 'x.example', turboProjectId: '1452639247' }) };
   };
-  const bridge = createBridge({ registry, queue, mint, crVar: '☁ cr' });
+  const bridge = createBridge({ registry, send: (write) => queue.push(write), mint, crVar: '☁ cr' });
   const bridgeClient = createCloudClient({
-    cookie: 'scratchsessionsid=fake', user: 'BridgeAccount', projectId: '1452639247',
-    connectUrl: cloud.url, WebSocketImpl: WebSocket, onClaimRequest: (n) => bridge.claim(n),
+    user: 'BridgeAccount', projectId: '1452639247',
+    connectUrl: cloud.url, WebSocketImpl: WebSocket, connectGraceMs: 0, onClaimRequest: (n) => bridge.claim(n),
   });
   bridgeClient.open();
   await new Promise((r) => setTimeout(r, 300));
@@ -284,10 +283,10 @@ test('busy: a full store answers the honest busy message, nothing minted', async
     mints++;
     return { ok: false, retryMs: 25_000, free: 0, capacity: 1 };
   };
-  const bridge = createBridge({ registry, queue, mint, crVar: '☁ cr' });
+  const bridge = createBridge({ registry, send: (write) => queue.push(write), mint, crVar: '☁ cr' });
   const bridgeClient = createCloudClient({
-    cookie: 'scratchsessionsid=fake', user: 'BridgeAccount', projectId: '1452639247',
-    connectUrl: cloud.url, WebSocketImpl: WebSocket, onClaimRequest: (n) => bridge.claim(n),
+    user: 'BridgeAccount', projectId: '1452639247',
+    connectUrl: cloud.url, WebSocketImpl: WebSocket, connectGraceMs: 0, onClaimRequest: (n) => bridge.claim(n),
   });
   bridgeClient.open();
   await new Promise((r) => setTimeout(r, 300));
@@ -314,8 +313,8 @@ test('busy without counts: a mint refusal with no free/capacity keeps the legacy
   const registry = createClaimRegistry({ ttlMs: 300_000 });
   const written = [];
   const queue = createWriteQueue({ minIntervalMs: 1, write: ([, value]) => new Promise((r) => { written.push(value); setTimeout(r, 2); }) });
-  const bridge = createBridge({ registry, queue, mint: async () => ({ ok: false, retryMs: 25_000 }) });
-  await bridge.claim('44444444', 'scratch');
+  const bridge = createBridge({ registry, send: (write) => queue.push(write), mint: async () => ({ ok: false, retryMs: 25_000 }) });
+  await bridge.claim('44444444');
   assert.equal(written.length, 1);
   assert.equal(written[0], encode('busy,44444444'));
   assert.deepEqual(parseAnswer(written[0]), { kind: 'busy', nonce: '44444444', free: null, capacity: null });
@@ -375,8 +374,8 @@ test('cloud client: only well-formed claim requests reach onClaimRequest; malfor
   const cloud = await startMockCloudData();
   const claims = [];
   const client = createCloudClient({
-    cookie: 'scratchsessionsid=fake', user: 'BridgeAccount', projectId: '1452639247',
-    cqVar: '☁ cq', connectUrl: cloud.url, WebSocketImpl: WebSocket,
+    user: 'BridgeAccount', projectId: '1452639247',
+    cqVar: '☁ cq', connectUrl: cloud.url, WebSocketImpl: WebSocket, connectGraceMs: 0, // the simple mock replays nothing: no grace needed
     onClaimRequest: (n) => claims.push(n),
   });
   client.open();
@@ -394,213 +393,11 @@ test('cloud client: only well-formed claim requests reach onClaimRequest; malfor
   assert.deepEqual(claims, ['12345678']);
 });
 
-test('resolveScratchSession: a pasted session cookie is used as is; missing credentials fail loudly', async () => {
-  const cookie = await resolveScratchSession({ session: 'scratchsessionsid=abc, scratchcsrftoken=def' });
-  assert.match(cookie, /scratchsessionsid=/);
-  await assert.rejects(() => resolveScratchSession({}), /no Scratch credentials/);
-  await assert.rejects(() => resolveScratchSession({ session: 'garbage-without-equals' }), /cookie line/);
-});
-
-test('resolveScratchSession: the form login verifies server-side and reports a captcha wall honestly', async () => {
-  // a fake fetch that behaves like scratch.mit.edu: GET -> cookies, POST 302 on the first try,
-  // then the login page redirects away (302) because the session is now valid.
-  let calls = 0;
-  const fake = async (url, opts = {}) => {
-    calls++;
-    const headers = new Map();
-    const setCookie = (...lines) => Object.defineProperty(headers, 'getSetCookie', { value: () => lines });
-    const res = (status, extra = {}) => ({ status, headers, ...extra });
-    if (String(url).endsWith('/accounts/login/') && !opts.method) {
-      if (calls > 2) return res(302); // after the login: a signed-in visitor is redirected away
-      setCookie('scratchcsrftoken=TOKEN; Path=/', 'scratchsessionsid=; Max-Age=0; Path=/');
-      return res(200);
-    }
-    if (String(url).endsWith('/accounts/login/') && opts.method === 'POST') {
-      assert.ok(String(opts.body).includes('username=myuser'), 'the form carries the credentials');
-      assert.ok(String(opts.body).includes('csrfmiddlewaretoken=TOKEN'), 'the form carries the csrf token');
-      setCookie('scratchsessionsid=SESSIONVALUE; Path=/; secure');
-      return res(302);
-    }
-    throw new Error(`unexpected fetch ${url}`);
-  };
-  const cookie = await resolveScratchSession({ username: 'myuser', password: 'pw', fetchImpl: fake });
-  assert.match(cookie, /scratchsessionsid=SESSIONVALUE/);
-  assert.ok(calls >= 3);
-
-  const captchaHeaders = new Map();
-  Object.defineProperty(captchaHeaders, 'getSetCookie', { value: () => [] });
-  captchaHeaders.get = (k) => (k.toLowerCase() === 'x-captcha' ? '90012' : null);
-  const captchaFetch = async () => ({ status: 200, headers: captchaHeaders, text: async () => '' });
-  await assert.rejects(
-    () => resolveScratchSession({ username: 'u', password: 'p', fetchImpl: captchaFetch }),
-    /X-Captcha/,
-    'a captcha wall is reported, never bypassed',
-  );
-});
-
 test('parseClaimRequest is what the cloud client listens for: the encoded claim round-trips', () => {
   const value = encode('claim,87654321');
   assert.deepEqual(parseClaimRequest(value), { nonce: '87654321' });
   assert.equal(parseClaimRequest(encode('claim,87654321') + '0'), null, 'trailing junk rejected');
 });
-
-// ------------------------------------------------------------------------ the second channel
-/**
- * The dual-channel wiring the way startBridge builds it: one client per mock clouddata, each with
- * its OWN paced write queue, and a bridge routing answers back to the request's channel.
- */
-function dualChannelSetup(cloudUrls, { mintImpl, grace = 0 } = {}) {
-  const queues = new Map(); // channel -> { written: [], queue }
-  const clients = [];
-  let mints = 0;
-  const mint = mintImpl ?? (async () => {
-    mints++;
-    return { ok: true, updates: claimLinks(`TestToken${mints}aaaaaaaaaaaaaaaa`, { linkBase: 'https://x.example', wildcardBase: 'x.example', turboProjectId: '1452639247' }) };
-  });
-  const names = cloudUrls.map((_, i) => (i === 0 ? CHANNEL_SCRATCH : CHANNEL_TW));
-  const bridge = createBridge({
-    registry: createClaimRegistry({ ttlMs: 300_000 }),
-    mint,
-    crVar: '☁ cr',
-    send: (write, channel) => queues.get(channel).queue.push(write),
-  });
-  cloudUrls.forEach((url, i) => {
-    const name = names[i];
-    const written = [];
-    const queue = createWriteQueue({
-      minIntervalMs: 1,
-      write: ([n, v]) => new Promise((r) => { written.push([name, n, v]); setTimeout(r, 2); }),
-    });
-    queues.set(name, { written, queue });
-    clients.push(createCloudClient({
-      user: 'BridgeAccount', projectId: '1452639247', cqVar: '☁ cq',
-      cookie: name === CHANNEL_SCRATCH ? 'scratchsessionsid=fake' : undefined,
-      connectUrl: url, WebSocketImpl: WebSocket,
-      origin: name === CHANNEL_SCRATCH ? 'https://scratch.mit.edu' : 'https://turbowarp.org',
-      connectGraceMs: name === CHANNEL_TW ? grace : 0,
-      handshakeIntervalMs: name === CHANNEL_TW ? 0 : 5000, // a repeat handshake closes the TurboWarp socket
-      onClaimRequest: (n) => bridge.claim(n, name),
-    }));
-  });
-  return { clients, queues, mintCount: () => mints, names };
-}
-
-/** Collect the decoded answers a visitor on one channel receives (kind -> joined payload). */
-function collectAnswers(client, queues, channel) {
-  const seen = { link: null, mirror: null, busy: null };
-  for (const [ch, name, value] of queues.get(channel).written) {
-    void ch;
-    if (name !== '☁ cr') continue;
-    const parsed = parseAnswer(value);
-    if (!parsed) continue;
-    if (parsed.kind === 'busy') seen.busy = parsed.nonce;
-    else seen[parsed.kind] = (seen[parsed.kind] ?? '') + parsed.payload;
-  }
-  void client;
-  return seen;
-}
-
-test('dual channel: a plain-TurboWarp claim is answered on the TURBOWARP channel (never on Scratch), and vice versa', async () => {
-  const scratchCloud = await startMockCloudData();
-  const twCloud = await startMockTurboWarpCloud();
-  const { clients, queues } = dualChannelSetup([scratchCloud.url, twCloud.url]);
-  clients.forEach((c) => c.open());
-  await new Promise((r) => setTimeout(r, 400));
-
-  // A visitor connected ONLY to the TurboWarp mock writes a claim: the answer must come back on the
-  // TurboWarp channel's queue, and the Scratch channel's queue must stay empty.
-  const twVisitor = await visitorClient(twCloud.url);
-  twVisitor.claim('11111111');
-  const deadline = Date.now() + 8000;
-  while (Date.now() < deadline && queues.get(CHANNEL_TW).written.length < 4) await twVisitor.nextAnswer(500);
-  const twAnswers = collectAnswers(null, queues, CHANNEL_TW);
-  assert.ok(twAnswers.link, `TurboWarp visitor got the TurboWarp link: ${twAnswers.link}`);
-  assert.ok(twAnswers.mirror, 'TurboWarp visitor got the mirror link');
-  assert.deepEqual(queues.get(CHANNEL_SCRATCH).written, [], 'the Scratch channel answered nothing for a TurboWarp claim');
-
-  // Now a visitor on the SCRATCH mock: answered there, and the answer rides Scratch only.
-  queues.get(CHANNEL_TW).written.length = 0;
-  const scratchVisitor = await visitorClient(scratchCloud.url);
-  scratchVisitor.claim('22222222');
-  const deadline2 = Date.now() + 8000;
-  while (Date.now() < deadline2 && queues.get(CHANNEL_SCRATCH).written.length < 4) await scratchVisitor.nextAnswer(500);
-  const scratchAnswers = collectAnswers(null, queues, CHANNEL_SCRATCH);
-  assert.ok(scratchAnswers.link, `Scratch visitor got the TurboWarp link: ${scratchAnswers.link}`);
-  assert.ok(scratchAnswers.mirror, 'Scratch visitor got the mirror link');
-  assert.deepEqual(queues.get(CHANNEL_TW).written, [], 'the TurboWarp channel answered nothing for a Scratch claim');
-
-  for (const c of clients) c.close();
-  twVisitor.ws.close();
-  scratchVisitor.ws.close();
-  await scratchCloud.close();
-  await twCloud.close();
-});
-
-test('dual channel: the SAME nonce on both channels is ONE mint; the cached answer is replayed on the other channel', async () => {
-  // This is the TurboWarp-replication case: a scratch.mit.edu visitor's cq can show up on the
-  // TurboWarp default cloud too. One mint, two answers (one per channel), the SAME links.
-  const scratchCloud = await startMockCloudData();
-  const twCloud = await startMockTurboWarpCloud();
-  const { clients, queues, mintCount } = dualChannelSetup([scratchCloud.url, twCloud.url]);
-  clients.forEach((c) => c.open());
-  await new Promise((r) => setTimeout(r, 400));
-
-  const scratchVisitor = await visitorClient(scratchCloud.url);
-  const twVisitor = await visitorClient(twCloud.url);
-  scratchVisitor.claim('33333333'); // arrives on Scratch first (the mint happens here)
-  await new Promise((r) => setTimeout(r, 600));
-  twVisitor.claim('33333333'); // the same nonce surfaces on TurboWarp (replication)
-  await new Promise((r) => setTimeout(r, 600));
-
-  assert.equal(mintCount(), 1, 'exactly one mint for the nonce seen on both channels');
-  const scratchAnswers = collectAnswers(null, queues, CHANNEL_SCRATCH);
-  const twAnswers = collectAnswers(null, queues, CHANNEL_TW);
-  assert.ok(scratchAnswers.link && scratchAnswers.mirror, 'Scratch channel answered');
-  assert.equal(twAnswers.link, scratchAnswers.link, 'the TurboWarp replay carries the SAME link');
-  assert.equal(twAnswers.mirror, scratchAnswers.mirror, 'the TurboWarp replay carries the SAME mirror');
-  // ... and a repeat on a channel that already answered stays silent (the project's retries).
-  const before = queues.get(CHANNEL_TW).written.length;
-  twVisitor.claim('33333333');
-  await new Promise((r) => setTimeout(r, 400));
-  assert.equal(queues.get(CHANNEL_TW).written.length, before, 'no duplicate answer on the same channel');
-
-  for (const c of clients) c.close();
-  scratchVisitor.ws.close();
-  twVisitor.ws.close();
-  await scratchCloud.close();
-  await twCloud.close();
-});
-
-test('dual channel: a busy claim replayed cross-channel replays the busy answer too, still one mint attempt', async () => {
-  const scratchCloud = await startMockCloudData();
-  const twCloud = await startMockTurboWarpCloud();
-  let attempts = 0;
-  const { clients, queues } = dualChannelSetup([scratchCloud.url, twCloud.url], {
-    mintImpl: async () => {
-      attempts++;
-      return { ok: false, retryMs: 25_000 };
-    },
-  });
-  clients.forEach((c) => c.open());
-  await new Promise((r) => setTimeout(r, 400));
-
-  const scratchVisitor = await visitorClient(scratchCloud.url);
-  const twVisitor = await visitorClient(twCloud.url);
-  scratchVisitor.claim('44444444');
-  await new Promise((r) => setTimeout(r, 500));
-  twVisitor.claim('44444444');
-  await new Promise((r) => setTimeout(r, 500));
-  assert.equal(attempts, 1, 'one busy answer attempt');
-  assert.equal(collectAnswers(null, queues, CHANNEL_SCRATCH).busy, '44444444', 'busy answered on Scratch');
-  assert.equal(collectAnswers(null, queues, CHANNEL_TW).busy, '44444444', 'busy replayed on TurboWarp');
-
-  for (const c of clients) c.close();
-  scratchVisitor.ws.close();
-  twVisitor.ws.close();
-  await scratchCloud.close();
-  await twCloud.close();
-});
-
 test('TurboWarp client: the stored-value burst after the handshake is ignored; live writes after the grace fire', async () => {
   const twCloud = await startMockTurboWarpCloud();
   // Seed the room with a stale claim request (what TurboWarp replays on every join).

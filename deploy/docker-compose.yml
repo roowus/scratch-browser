@@ -84,18 +84,17 @@ services:
   #     # ... your WireGuard keys (see gluetun wiki)
   #   restart: unless-stopped
 
-  # The Scratch-cloud claim bridge (docs/scratch-bridge.md): lets visitors ON scratch.mit.edu claim
-  # a session through the project's own cloud variables. Opt-in via the compose profile so a plain
-  # `docker compose up -d` never starts or restarts it:
+  # The claim bridge (docs/scratch-bridge.md): lets visitors ON the project's PLAIN TurboWarp page
+  # claim a session through the project's own cloud variables. Opt-in via the compose profile so a
+  # plain `docker compose up -d` never starts or restarts it:
   #
   #   docker compose --profile bridge up -d bridge
   #
-  # Credentials come from .env at deploy time (NEVER committed): SCRATCH_SESSION (a signed-in
-  # scratch.mit.edu cookie line from the operator's account) + SCRATCH_USERNAME (the account the
-  # session belongs to — the clouddata handshake names it), or SCRATCH_USERNAME + SCRATCH_PASSWORD
-  # for one startup login (a CAPTCHA wall is reported, never bypassed). It mints through the app's
-  # claim store over the internal network only — no published ports, no Chromium: it only needs
-  # OUTBOUND access to clouddata.scratch.mit.edu.
+  # NO Scratch account: the bridge only ever talks to TurboWarp's default cloud for Scratch-id
+  # projects (clouddata.turbowarp.org), which accepts anonymous writes from any non-empty
+  # handshake username (BRIDGE_USER, any string). It mints through the app's claim store over the
+  # internal network only — no published ports, no Chromium: it only needs OUTBOUND access to
+  # clouddata.turbowarp.org.
   bridge:
     build:
       context: ..
@@ -115,9 +114,7 @@ services:
     environment:
       BRIDGE_URL: http://app:9080
       BRIDGE_SECRET: "${BRIDGE_SECRET:?set BRIDGE_SECRET in .env (the app needs the same value)}"
-      SCRATCH_SESSION: "${SCRATCH_SESSION:-}"
-      SCRATCH_USERNAME: "${SCRATCH_USERNAME:-}"
-      SCRATCH_PASSWORD: "${SCRATCH_PASSWORD:-}"
+      BRIDGE_USER: "${BRIDGE_USER:-}"
       SCRATCH_PROJECT_ID: "${SCRATCH_PROJECT_ID:-1452639247}"
       WILDCARD_BASE: "${WILDCARD_BASE:-scratch-browser.roow.us}"
       PUBLIC_URL: "${PUBLIC_URL:-}"

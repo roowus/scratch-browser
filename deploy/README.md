@@ -102,32 +102,27 @@ endpoint, not you. Latency +~10–40 ms.
 
 ## Optional: the claim bridge (`--profile bridge`)
 
-Lets visitors **on the project's two public pages** — plain `turbowarp.org/1452639247` (TurboWarp's
-default cloud, no account needed) and `scratch.mit.edu/projects/1452639247` (Scratch's own
-clouddata, needs the signed-in account) — claim a session through the project's own cloud
+Lets visitors **on the project's PLAIN TurboWarp page** (`turbowarp.org/1452639247`, TurboWarp's
+default cloud — no account needed anywhere) claim a session through the project's own cloud
 variables: the project writes a claim request to `☁ cq`, this bridge mints through the app's claim
-store and answers on `☁ cr` ON THE SAME CHANNEL, and the visitor's links show up in the project's
-`copy_link` list monitor. The design, the protocol and the trust model are in
+store and answers on `☁ cr`, and the visitor's links show up in the project's `copy_link` list
+monitor. On scratch.mit.edu there is NO claiming any more — the page shows a static "Run the
+browser on TurboWarp" screen whose copyable list holds the full link (cloud host included). The
+design, the protocol and the trust model are in
 [`docs/scratch-bridge.md`](../docs/scratch-bridge.md); this is the procedure.
 
 ```sh
 cd ~/scratch-browser/deploy
 # 1. a shared secret — the app and the bridge must agree:
 printf 'BRIDGE_SECRET=%s\n' "$(openssl rand -hex 32)" >> .env
-# 2. your Scratch account (only the SCRATCH channel needs it). Preferred: paste the session
-#    cookie of a signed-in browser (DevTools -> Application -> Cookies -> scratchsessionsid),
-#    plus the account name:
-printf 'SCRATCH_USERNAME=%s\n' '-Myths-' >> .env
-printf 'SCRATCH_SESSION=%s\n' 'scratchsessionsid=<value>' >> .env
-#    (alternative: SCRATCH_USERNAME + SCRATCH_PASSWORD — one login at every bridge start; a CAPTCHA
-#     wall is reported, never bypassed. The account must be a Scratcher.)
-# 3. the separation is the point — the USE link must never mint. AUTO_CLAIM_TTL_MIN ships as 0;
-#    pin it explicitly:
-printf 'AUTO_CLAIM_TTL_MIN=0\n' >> .env
-# 4. up — the profile keeps a plain `docker compose up -d` from ever touching it:
+# 2. NO Scratch credentials any more. The bridge's only handshake identity is a non-empty
+#    username obeying Scratch username rules — non-empty, ≤ 20 characters (longer names are
+#    closed 4002). The default is fine; set BRIDGE_USER to change it.
+printf 'AUTO_CLAIM_TTL_MIN=0\n' >> .env   # the separation is the point — the USE link must never mint
+# 3. up — the profile keeps a plain `docker compose up -d` from ever touching it:
 docker compose up -d app
 docker compose --profile bridge up -d bridge
-docker compose logs bridge        # "scratch-bridge up: listening on ☁ cq ..." on scratch + turbowarp
+docker compose logs bridge        # "scratch-bridge up: listening on ☁ cq ..." on clouddata.turbowarp.org
 ```
 
 Notes:
@@ -135,19 +130,14 @@ Notes:
 - The **app** needs the same `BRIDGE_SECRET` (it gates `POST /bridge/mint`, the bridge's mint
   path into the claim store); a `.env` without `BRIDGE_SECRET` leaves the endpoint answering 404
   and changes nothing else.
-- The bridge talks to `clouddata.scratch.mit.edu` AND `clouddata.turbowarp.org` (outbound) and to
-  the app over the internal network; it has **no published ports** and no Chromium. The TurboWarp
-  channel needs no credentials (the code sends the browser User-Agent TurboWarp requires).
-- Both clouds pace writes: the bridge answers with ≥ 1.1 s between writes PER CHANNEL, so a full
-  answer takes a few seconds — visible as sequential `[scratch] / [turbowarp] wrote ☁ cr = ...`
-  log lines.
-- **The session cookie expires** (Scratch sessions last weeks/months, not forever). When the log
-  shows the SCRATCH clouddata closing every handshake, re-paste a fresh `SCRATCH_SESSION` and
-  `docker compose --profile bridge up -d bridge` again — or switch to SCRATCH_PASSWORD form login.
-  That account is also the one visitors' writes are attributed against — use the project owner's
-  account (`-Myths-`). The TurboWarp channel never needs an account.
+- The bridge talks to `clouddata.turbowarp.org` (outbound) and to the app over the internal
+  network; it has **no published ports**, no Chromium and **no Scratch account**. It sends the
+  browser User-Agent TurboWarp requires and paces its writes ≥ 0.6 s apart (a full answer takes a
+  few seconds — visible as sequential `wrote ☁ cr = ...` log lines).
+- Old .env lines (SCRATCH_SESSION / SCRATCH_USERNAME / SCRATCH_PASSWORD) are simply ignored now;
+  removing them is tidy but not required.
 - The uploaded project must be the build WITH the `cq`/`cr` cloud variables (this repo's
-  `scratch/browser`, 10/10 cloud vars); the bridge itself works even against the OLD upload (it
-  just writes `cr` into the void and no project reads it). The plain-TurboWarp claim uses the SAME
-  uploaded copy: turbowarp.org by ID loads the Scratch-hosted sb3.
-- Hand-test: docs/scratch-bridge.md, the 5-step recipe + the plain-TurboWarp recipe at the bottom.
+  `scratch/browser`); the bridge itself works even against the OLD upload (it just writes `cr`
+  into the void and no project reads it). The plain-TurboWarp claim uses the SAME uploaded copy:
+  turbowarp.org by ID loads the Scratch-hosted sb3.
+- Hand-test: docs/scratch-bridge.md, the plain-TurboWarp recipe at the bottom.

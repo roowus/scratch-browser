@@ -107,7 +107,84 @@ o.controls.greenFlag.enabled = true;
 o.controls.stopAll.enabled = true;
 
 const result = await packager.package();
-const html = Buffer.from(result.data).toString('utf8');
+let html = Buffer.from(result.data).toString('utf8');
+
+// INSTANT SESSION KILL on the stop button (the red stop sign): the packaged player's cloud
+// WebSocket stays open after vm.stopAll(), so the server held the slot until the idle timeout.
+// Closing it makes the server free the slot at once (ws close -> session close -> slot freed --
+// the same teardown a tab close triggers). Two subtleties this hook handles:
+//   - greenFlag() emits PROJECT_STOP_ALL and then PROJECT_START in the SAME tick, so the close is
+//     deferred one task and CANCELLED by PROJECT_START: a green-flag restart keeps its socket.
+//   - TurboWarp's cloud provider auto-reconnects on any close, which would silently re-take the
+//     slot a second later (a stopped project never re-hellos, but the connection alone occupies
+//     one). The close therefore detaches the provider's handlers and clears its reconnect timer;
+//     the NEXT PROJECT_START (green flag) opens a fresh connection via the provider's own
+//     openConnection(), whose buffered writes flush on open.
+// pagehide closes too, so a tab close frees the slot immediately instead of waiting for the
+// browser to tear the socket down. Applies to every page built from this packager: the app player
+// (player/browser.html), the /play/<token> claim-site player (the SAME page, per-token rewritten
+// by server/src/player.js), and /bench. The by-ID TurboWarp route is TurboWarp's own UI.
+const STOP_HOOK = `<script>
+(function () {
+  'use strict';
+  var pending = null;
+  var provider = function () {
+    try {
+      var vm = window.vm;
+      var cloud = vm && vm.runtime && vm.runtime.ioDevices && vm.runtime.ioDevices.cloud;
+      var p = cloud && cloud.provider;
+      if (!p) return null;
+      if (p.ws) return p;                    // a raw WebSocketProvider (e.g. cloud_host turbowarp.org)
+      if (Array.isArray(p.providers)) {      // the packager's CloudManager wraps the real one(s)
+        for (var i = 0; i < p.providers.length; i++) {
+          if (p.providers[i] && p.providers[i].ws) return p.providers[i];
+        }
+      }
+      return null;
+    } catch (e) { return null; }
+  };
+  var closeCloud = function () {
+    var p = provider();
+    if (!p || !p.ws || p.ws.readyState !== 1) return;
+    try {
+      p.ws.onclose = null;
+      p.ws.onerror = null;
+      clearTimeout(p.reconnectTimeout);
+      p.ws.close();
+    } catch (e) { /* never break the stop */ }
+  };
+  var ensureCloud = function () {
+    var p = provider();
+    if (!p) return;
+    if (p.ws && (p.ws.readyState === 0 || p.ws.readyState === 1)) return;
+    try { p.openConnection(); } catch (e) { /* the provider retries on its own */ }
+  };
+  var tryHook = function () {
+    if (!(window.vm && window.vm.runtime && window.vm.runtime.ioDevices)) {
+      setTimeout(tryHook, 50);
+      return;
+    }
+    try {
+      window.vm.runtime.on('PROJECT_STOP_ALL', function () {
+        if (pending) clearTimeout(pending);
+        pending = setTimeout(function () { pending = null; closeCloud(); }, 0);
+      });
+      window.vm.runtime.on('PROJECT_START', function () {
+        if (pending) { clearTimeout(pending); pending = null; }
+        ensureCloud();
+      });
+      window.addEventListener('pagehide', closeCloud);
+    } catch (e) { /* never break the player */ }
+  };
+  tryHook();
+})();
+</script>`;
+// Inject before the LAST "</body>": the packaged bundle contains the literal inside JS strings too
+// (e.g. scaffolding's own HTML-manipulation helpers), and a naive .replace() splices the hook into
+// the middle of a string literal and breaks the whole page.
+const bodyEnd = html.lastIndexOf('</body>');
+html = bodyEnd === -1 ? html + STOP_HOOK : html.slice(0, bodyEnd) + STOP_HOOK + html.slice(bodyEnd);
+
 fs.mkdirSync(path.dirname(path.resolve(opt.out)), { recursive: true });
 fs.writeFileSync(opt.out, html);
-console.log(`wrote ${opt.out} (${(html.length / 1024).toFixed(0)} KiB); cloud host ${opt.cloud}`);
+console.log(`wrote ${opt.out} (${(html.length / 1024).toFixed(0)} KiB); cloud host ${opt.cloud}; stop-button instant kill: on`);
