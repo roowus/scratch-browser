@@ -42,10 +42,11 @@ proc tunables {
     MISMATCH_SECS = 2;      # s of wrong-size frames before the project re-requests its size
     FALLBACK_SECS = 6;      # s without a frame -> "open in TurboWarp" screen
     tw_link = "turbowarp.org/1452639247";   # the real project: the fallback screen sends people to TurboWarp
-    tw_link_full = "turbowarp.org/1452639247?cloud_host=wss://scratch-browser.roow.us";
-                                            # the SAME project WITH the cloud host baked in (the Scratch
-                                            # instruction screen + its copy_link list monitor): a visitor
-                                            # copies THIS and lands in the working browser with zero config
+    tw_link_full = "turbowarp.org/1452639247";
+                                            # the PLAIN project link (the Scratch instruction screen +
+                                            # its copy_link list monitor): a visitor who opens it
+                                            # auto-claims via the bridge on TurboWarp's default cloud
+                                            # and receives the keyed cloud-host link there
     MOVE_MIN = 2;           # scene px: a mouse move is sent (`m`) when x or y differs by this much from the last position sent
     MOVE_PERIOD = 0.06;     # s: at most one `m` per this long
     HAT_GRACE = 0.25;       # s: a hat click this much newer than the last press the poll saw was missed by the poll, see mouse_poll
@@ -213,7 +214,8 @@ var demo_st = "";           # the fake page's URL shown in the field (the cloud 
 # listens. The project writes ONE encoded claim request to `cq` and polls `cr` for the answer; the
 # links that come back land in the `copy_link` list monitor. On scratch.mit.edu (tw_ok == 0) the
 # cloud can never reach anything useful, so there is NO claiming at all: the instruction screen
-# (draw_scratch_instructions) points visitors at the full TurboWarp link instead.
+# (draw_scratch_instructions) points visitors at the PLAIN TurboWarp link instead (opening it
+# auto-claims through the bridge there).
 # Everything crossing the cloud is DIGITS ONLY: every symbol of a message is a 2-digit code
 # (server/src/scratch-bridge-codec.js is the contract; the constants below are encode("...") of
 # the message keywords, generated from that table). Scratch's 10-cloud-variable cap: this uses
@@ -583,7 +585,7 @@ proc draw_chrome {
 # line ("server full (4/4 sessions in use)", "loading 40% ...") is shown live at the bottom -- it is
 # the one thing that tells busy and broken apart. (The scratch.mit.edu counterpart is the static
 # instruction screen, draw_scratch_instructions: Scratch's cloud reaches nothing useful, so there
-# the project simply points visitors at the full TurboWarp link.)
+# the project simply points visitors at the plain TurboWarp link.)
 proc show_fallback {
     fallback = 1;
     erase_all;
@@ -701,9 +703,9 @@ on "demo" {
 # On Scratch the cloud variables can never reach the browser server (Scratch's clouddata is
 # numeric-only and goes nowhere useful), and claiming through the bridge was DROPPED (it needed a
 # Scratch account on the server side and fought Scratch's anti-bot the whole way). The screen is
-# therefore a plain pointer: the full TurboWarp link -- WITH the cloud host baked in -- lives in
-# the `copy_link` list monitor (the ONE selectable, copyable text place on the Scratch player), so
-# a visitor copies it, opens it, and lands in the working browser with zero configuration.
+# therefore a plain pointer: the PLAIN TurboWarp link (no cloud host) lives in the `copy_link`
+# list monitor (the ONE selectable, copyable text place on the Scratch player), so a visitor
+# copies it, opens it, and the bridge auto-claims a session for them there.
 
 proc draw_scratch_instructions {
     erase_all;
@@ -712,8 +714,8 @@ proc draw_scratch_instructions {
     text_center 210, "Copy the link below, then open it in", 1;
     text_center 234, "your browser.", 1;
     # the copy_link monitor sits at the bottom left (y 276..352, injected by the bake): leave its band clear
-    text_center 372, "The browser runs there automatically -", 1;
-    text_center 396, "no setup needed.", 1;
+    text_center 372, "The browser will start there - it claims", 1;
+    text_center 396, "a session automatically.", 1;
     text_center 430, "Sound works there too.", 1;
 }
 
@@ -1228,8 +1230,8 @@ onflag {
     if tw_ok == 0 {
         # scratch.mit.edu: NO claiming at all (the bridge path was dropped -- Scratch's cloud can
         # never reach the server, and the bridge no longer keeps a Scratch session). The
-        # instruction screen owns the stage and the copy_link monitor carries the FULL TurboWarp
-        # link (cloud host included) as selectable DOM text: copy, open, browse.
+        # instruction screen owns the stage and the copy_link monitor carries the PLAIN TurboWarp
+        # link as selectable DOM text: copy, open, and the bridge auto-claims there.
         fallback = 1;
         delete copy_link;
         add tw_link_full to copy_link;

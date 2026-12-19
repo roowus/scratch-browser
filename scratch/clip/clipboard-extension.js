@@ -2,8 +2,10 @@
 //
 // UNSANDBOXED only (same as scratch/audio/audio-extension.js): it works in the PACKAGED player
 // (the sb3's extensionURLs load unsandboxed there) and in TurboWarp Desktop, NEVER on scratch.mit.edu
-// or in the sandboxed editor. On scratch.mit.edu the extension is simply absent; the project must run
-// without it (see "graceful no-op" and docs/clipboard.md).
+// or in the sandboxed editor. There it registers a graceful NO-OP instead of throwing: a throw
+// inside TurboWarp's sandbox crashes the whole GUI ("page has crashed"); the no-op keeps getInfo
+// so the GUI is stable while start()/copy() see this.sandboxed and do nothing. The project must
+// run without a working extension there anyway (see "graceful no-op" and docs/clipboard.md).
 //
 // WHAT IT SOLVES
 // The server holds the real text (the remote page's selection / its URL) and publishes it in the cloud
@@ -114,6 +116,10 @@
       this.watcher = null;
       this.timer = null;
       this.button = null;
+      // True when this instance was registered SANDBOXED (TurboWarp's sandbox worker): it is a
+      // graceful no-op then -- start()/copy() return immediately, so nothing touches the DOM or
+      // the clipboard and the GUI stays stable. See the dispatch at the bottom.
+      this.sandboxed = false;
     }
 
     getInfo() {
@@ -138,11 +144,13 @@
     }
 
     async copy({ TEXT }) {
+      if (this.sandboxed) return (this.lastResult = { ok: false, reason: 'sandboxed' });
       this.lastResult = await copyText(TEXT);
       return this.lastResult;
     }
 
     async copySelection() {
+      if (this.sandboxed) return (this.lastResult = { ok: false, reason: 'sandboxed' });
       this.lastResult = await copyText(readCp(this.vm));
       return this.lastResult;
     }
@@ -153,6 +161,7 @@
      * Requires the clipboard-read permission; without it the cache stays ''.
      */
     readClipboard() {
+      if (this.sandboxed) return ''; // the sandboxed no-op: never touch the clipboard
       const nav = typeof navigator !== 'undefined' ? navigator : null;
       if (nav && nav.clipboard && typeof nav.clipboard.readText === 'function') {
         nav.clipboard.readText().then(
@@ -172,6 +181,7 @@
     // ---------------------------------------------------------------- self-trigger (no block needed)
     /** Poll `☁ cp` and copy it on change; also add a DOM fallback button. Called on register. */
     start() {
+      if (this.sandboxed) return; // the sandboxed no-op: no watcher, no timer, no DOM button
       if (this.timer) return;
       this.watcher = new CopyWatcher(
         () => readCp(this.vm),
@@ -222,10 +232,12 @@
 
   // Environments, in order:
   //  - TurboWarp unsandboxed (the packaged player, Desktop): register the extension and start the watcher;
-  //  - Node (the unit tests): export the pure parts on the CommonJS module;
-  //  - anything else (scratch.mit.edu, the sandboxed editor): REFUSE LOUDLY, exactly like the audio
-  //    extension -- but note this is the extension's own file: the PROJECT is unaffected, because it
-  //    never calls these blocks (goboscript cannot), so the project still runs everywhere.
+  //  - a SANDBOXED browser (scratch.mit.edu, the TurboWarp sandboxed editor, a ?extension= URL without
+  //    the unsandboxed permission): register a graceful NO-OP -- getInfo keeps the GUI stable (a
+  //    THROWING extension here crashes TurboWarp's React tree: "Script error." -> "page has crashed"),
+  //    while start()/copy() see this.sandboxed and do nothing;
+  //  - Node (the unit tests): export the pure parts on the CommonJS module. (The project is unaffected
+  //    in every case: it never calls these blocks -- goboscript cannot.)
   if (Scratch && Scratch.extensions && Scratch.extensions.unsandboxed) {
     const ext = new BrowserClipboard(Scratch.vm);
     Scratch.extensions.register(ext);
@@ -235,9 +247,18 @@
     } catch {
       /* ignore */
     }
+  } else if (typeof window !== 'undefined' && typeof document !== 'undefined' && Scratch && Scratch.extensions) {
+    // Sandbox: a stable, silent no-op. __sbClipExtensionLoaded stays FALSE (it must mean
+    // "actually unsandboxed and running"); __sbClipSandboxed marks this mode for diagnostics.
+    const ext = new BrowserClipboard(Scratch.vm);
+    ext.sandboxed = true;
+    Scratch.extensions.register(ext);
+    try {
+      window.__sbClipSandboxed = true;
+    } catch {
+      /* ignore */
+    }
   } else if (typeof module === 'object' && module && typeof module.exports !== 'undefined') {
     module.exports = { available, copyText, CopyWatcher, readCp, BrowserClipboard };
-  } else {
-    throw new Error('scratch-browser-clipboard must run unsandboxed');
   }
 })(typeof Scratch !== 'undefined' ? Scratch : globalThis.Scratch);

@@ -1,8 +1,10 @@
 // TurboWarp custom extension: "Browser Audio" for the Scratch Browser project.
 //
-// UNSANDBOXED only (like the pixel pipeline, this never works on scratch.mit.edu; it works in the
+// UNSANDBOXED only (like the pixel pipeline, it never WORKS on scratch.mit.edu; it works in the
 // packaged player -- the sb3's extensionURLs load unsandboxed there -- and in TurboWarp Desktop).
 // Developed from the feasibility draft in tools/research/audio/audio-extension.js.
+// Loaded SANDBOXED (scratch.mit.edu, the sandboxed editor), it registers a graceful no-op instead
+// of throwing: a throw inside TurboWarp's sandbox crashes the whole GUI ("page has crashed").
 //
 // The extension opens its OWN WebSocket to the server's audio side channel (server/src/audio.js,
 // separate port, default ws://127.0.0.1:9081/audio) and the server pushes webm/opus chunks. Each
@@ -201,6 +203,10 @@
       this.chunks = 0; // frames received, cumulative (never reset by a reconnect)
       this.scheduled = 0; // buffers pushed into the scheduler, cumulative
       this.reconnects = 0;
+      // True when this instance was registered SANDBOXED (TurboWarp's sandbox worker): it is a
+      // graceful no-op then -- start()/connect() return immediately, so nothing touches the
+      // network or the DOM and the GUI stays stable. See the dispatch at the bottom.
+      this.sandboxed = false;
     }
 
     getInfo() {
@@ -273,6 +279,7 @@
     }
 
     connect({ URL }) {
+      if (this.sandboxed) return; // the sandboxed no-op: never touch the network or the AudioContext
       // A RUNNING context survives the stop(false) below on purpose: it was created/resumed under a
       // real user gesture (see the gesture listeners in start()), and a fresh context -- created
       // HERE, from a timer -- would start suspended again and be silent until the next click.
@@ -398,6 +405,7 @@
      * (primary path: the project needs ZERO extension calls -- goboscript cannot emit them).
      */
     start(vm) {
+      if (this.sandboxed) return; // the sandboxed no-op: no watcher, no timers, no gesture listeners
       if (this.timer) return;
       this.vm = vm ?? this.vm ?? (typeof Scratch !== 'undefined' ? Scratch.vm : null);
       this.watcher = new AudioWatcher({
@@ -494,9 +502,13 @@
   };
 
   // Environments, in order:
-  //  - TurboWarp unsandboxed (the packaged player, Desktop): register the extension;
-  //  - Node (the unit tests): export the pure parts on the CommonJS module;
-  //  - anything else (scratch.mit.edu, the TurboWarp sandbox): refuse loudly.
+  //  - TurboWarp unsandboxed (the packaged player, Desktop): register the extension and start
+  //    the self-trigger;
+  //  - a SANDBOXED browser (scratch.mit.edu, the TurboWarp sandboxed editor, a ?extension= URL
+  //    without the unsandboxed permission): register a graceful NO-OP -- getInfo keeps the GUI
+  //    stable (a THROWING extension here crashes TurboWarp's React tree: "Script error." ->
+  //    "page has crashed"), while start()/connect() see this.sandboxed and do nothing;
+  //  - Node (the unit tests): export the pure parts on the CommonJS module.
   if (Scratch && Scratch.extensions && Scratch.extensions.unsandboxed) {
     const ext = new BrowserAudio();
     Scratch.extensions.register(ext);
@@ -506,9 +518,18 @@
     } catch {
       /* ignore */
     }
+  } else if (typeof window !== 'undefined' && typeof document !== 'undefined' && Scratch && Scratch.extensions) {
+    // Sandbox: a stable, silent no-op. __sbAudioExtensionLoaded stays FALSE (it must mean
+    // "actually unsandboxed and running"); __sbAudioSandboxed marks this mode for diagnostics.
+    const ext = new BrowserAudio();
+    ext.sandboxed = true;
+    Scratch.extensions.register(ext);
+    try {
+      window.__sbAudioSandboxed = true;
+    } catch {
+      /* ignore */
+    }
   } else if (typeof module === 'object' && module && typeof module.exports !== 'undefined') {
     module.exports = { Scheduler, parseFrame, AudioWatcher, readEv, EV_SEPARATOR };
-  } else {
-    throw new Error('scratch-browser-audio must run unsandboxed');
   }
 })(typeof Scratch !== 'undefined' ? Scratch : globalThis.Scratch);

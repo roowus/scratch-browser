@@ -103,15 +103,16 @@ const runClaimFlow = async (t) => {
 };
 
 // SCRATCH mode (tw_ok == 0): the instruction screen. NO claiming at all -- no cq write, the
-// monitor carries the FULL TurboWarp link (cloud host baked in) from the flag, visible.
-test('scratch mode: the instruction screen carries the full link in the monitor and never writes cq', { skip: !vmAvailable && 'no scratch-vm install (SCRATCHVM_MODULES)' }, async (t) => {
+// monitor carries the PLAIN TurboWarp link (no cloud host: opening it auto-claims via the
+// bridge on TurboWarp's default cloud) from the flag, visible.
+test('scratch mode: the instruction screen carries the plain link in the monitor and never writes cq', { skip: !vmAvailable && 'no scratch-vm install (SCRATCHVM_MODULES)' }, async (t) => {
   const { get, monitorVisible, wait } = await runClaimFlow(t);
   await wait(1000);
   assert.equal(monitorVisible(), true, 'the copy_link monitor is SHOWN on the instruction screen');
   assert.deepEqual(
     [...(get('copy_link') ?? [])],
-    ['turbowarp.org/1452639247?cloud_host=wss://scratch-browser.roow.us'],
-    'the monitor holds the full TurboWarp link (cloud host included) -- copy, open, browse',
+    ['turbowarp.org/1452639247'],
+    'the monitor holds the PLAIN TurboWarp link (no cloud host) -- copy, open, auto-claim there',
   );
   const cq = get('☁ cq');
   assert.ok(String(cq) === '0' || cq === '' || cq == null, `no claim request was written (cq = ${JSON.stringify(cq)})`);
