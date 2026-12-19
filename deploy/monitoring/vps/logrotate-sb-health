@@ -1,0 +1,9 @@
+/var/log/sb-health.log {
+    daily
+    maxsize 10M
+    rotate 5
+    compress
+    missingok
+    notifempty
+    copytruncate
+}

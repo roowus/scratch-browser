@@ -1,0 +1,107 @@
+[
+ {
+  "round": 0,
+  "hats": 0,
+  "idle_iters_per_s": 2248497,
+  "nomatch_us": 2.7416667143503823,
+  "match_us": 1.4216666221618652
+ },
+ {
+  "round": 0,
+  "hats": 100,
+  "idle_iters_per_s": 2119648,
+  "nomatch_us": 16.201666673024494,
+  "match_us": 10.22000002861023
+ },
+ {
+  "round": 0,
+  "hats": 400,
+  "idle_iters_per_s": 2102587,
+  "nomatch_us": 94.01333332061768,
+  "match_us": 36.541666666666664
+ },
+ {
+  "round": 1,
+  "hats": 0,
+  "idle_iters_per_s": 2749655,
+  "nomatch_us": 1.40666667620341,
+  "match_us": 3.4116666316986084
+ },
+ {
+  "round": 1,
+  "hats": 100,
+  "idle_iters_per_s": 1726246,
+  "nomatch_us": 29.8149999777476,
+  "match_us": 11.271666685740152
+ },
+ {
+  "round": 1,
+  "hats": 400,
+  "idle_iters_per_s": 2013892,
+  "nomatch_us": 36.53333338101705,
+  "match_us": 29.820000012715656
+ },
+ {
+  "round": 2,
+  "hats": 0,
+  "idle_iters_per_s": 2112765,
+  "nomatch_us": 11.765000025431315,
+  "match_us": 9.293333371480307
+ },
+ {
+  "round": 2,
+  "hats": 100,
+  "idle_iters_per_s": 2784314,
+  "nomatch_us": 15.548333326975504,
+  "match_us": 25.74166663487752
+ },
+ {
+  "round": 2,
+  "hats": 400,
+  "idle_iters_per_s": 2298410,
+  "nomatch_us": 125.67999998728435,
+  "match_us": 28.146666685740154
+ },
+ {
+  "round": 3,
+  "hats": 0,
+  "idle_iters_per_s": 2287604,
+  "nomatch_us": 2.738333304723104,
+  "match_us": 4.3149999777476
+ },
+ {
+  "round": 3,
+  "hats": 100,
+  "idle_iters_per_s": 3134059,
+  "nomatch_us": 10.556666612625122,
+  "match_us": 7.824999968210856
+ },
+ {
+  "round": 3,
+  "hats": 400,
+  "idle_iters_per_s": 1424453,
+  "nomatch_us": 28.675000031789143,
+  "match_us": 29.865000009536743
+ },
+ {
+  "round": 4,
+  "hats": 0,
+  "idle_iters_per_s": 2203873,
+  "nomatch_us": 9.244999965031942,
+  "match_us": 9.506666660308838
+ },
+ {
+  "round": 4,
+  "hats": 100,
+  "idle_iters_per_s": 2209928,
+  "nomatch_us": 8.560000022252401,
+  "match_us": 6.576666673024495
+ },
+ {
+  "round": 4,
+  "hats": 400,
+  "idle_iters_per_s": 2467230,
+  "nomatch_us": 22.58666666348775,
+  "match_us": 18.291666666666668
+ }
+]

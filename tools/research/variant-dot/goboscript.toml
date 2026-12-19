@@ -1,0 +1,12 @@
+# Stage is 960x720 so a 1:1 scene (k = 1) needs no scaling; the player scales the finished picture to the window.
+frame_rate = 60
+no_miscellaneous_limits = true
+no_sprite_fencing = true
+frame_interpolation = false
+# OFF on purpose: with high quality pen the pen layer is drawn at SCREEN resolution, and at any non-integer window scale
+# (i.e. almost always) 1px-high lines only partly cover screen pixels: CRT-like scan lines and old page content burning
+# through new content (tools/live/burnin.mjs: 10% of pixels visibly off at 1.18x). The normal pen draws on the stage's own
+# pixel grid and the player scales the finished picture, so every redraw replaces the old pixels exactly.
+high_quality_pen = false
+stage_width = 960
+stage_height = 720

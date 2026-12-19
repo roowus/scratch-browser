@@ -1,0 +1,278 @@
+{
+ "args": {
+  "rows": "200",
+  "frames": "8",
+  "rounds": "4",
+  "nopen": true,
+  "variants": "all",
+  "page": "/long.html",
+  "out": "/home/rewis/orca/workspaces/scratch-browser/manta/tools/perf/results"
+ },
+ "load": [
+  9.19,
+  8.93,
+  11.23
+ ],
+ "rounds": [
+  {
+   "base": {
+    "name": "base",
+    "rects": 28803,
+    "interp": 23.10009765625,
+    "drain": 0.6649999618530273,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   },
+   "change x by": {
+    "name": "change x by",
+    "rects": 28803,
+    "interp": 25.784912109375,
+    "drain": 0.7950000762939453,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   },
+   "set x": {
+    "name": "set x",
+    "rects": 28803,
+    "interp": 32.329833984375,
+    "drain": 1.0099999904632568,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   },
+   "hoisted constants": {
+    "name": "hoisted constants",
+    "rects": 28803,
+    "interp": 27.384765625,
+    "drain": 0.9950001239776611,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   },
+   "hoisted + set x": {
+    "name": "hoisted + set x",
+    "rects": 28803,
+    "interp": 48.724853515625,
+    "drain": 1.0199999809265137,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   },
+   "numeric parse": {
+    "name": "numeric parse",
+    "rects": 28803,
+    "interp": 31.159912109375,
+    "drain": 0.940000057220459,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   },
+   "decode only (no pen)": {
+    "name": "decode only (no pen)",
+    "rects": 28803,
+    "interp": 85.864990234375,
+    "drain": 2.309999942779541,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   }
+  },
+  {
+   "change x by": {
+    "name": "change x by",
+    "rects": 28803,
+    "interp": 101.5849609375,
+    "drain": 2.5249998569488525,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   },
+   "set x": {
+    "name": "set x",
+    "rects": 28803,
+    "interp": 98.47509765625,
+    "drain": 2.7249999046325684,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   },
+   "hoisted constants": {
+    "name": "hoisted constants",
+    "rects": 28803,
+    "interp": 96.900146484375,
+    "drain": 1.4049999713897705,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   },
+   "hoisted + set x": {
+    "name": "hoisted + set x",
+    "rects": 28803,
+    "interp": 53.48486328125,
+    "drain": 0.9900000095367432,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   },
+   "numeric parse": {
+    "name": "numeric parse",
+    "rects": 28803,
+    "interp": 35.735107421875,
+    "drain": 0.9849998950958252,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   },
+   "decode only (no pen)": {
+    "name": "decode only (no pen)",
+    "rects": 28803,
+    "interp": 20.275146484375,
+    "drain": 0.880000114440918,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   },
+   "base": {
+    "name": "base",
+    "rects": 28803,
+    "interp": 89.43505859375,
+    "drain": 1.1800000667572021,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   }
+  },
+  {
+   "set x": {
+    "name": "set x",
+    "rects": 28803,
+    "interp": 83.269775390625,
+    "drain": 1.8050000667572021,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   },
+   "hoisted constants": {
+    "name": "hoisted constants",
+    "rects": 28803,
+    "interp": 25.659912109375,
+    "drain": 0.9049999713897705,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   },
+   "hoisted + set x": {
+    "name": "hoisted + set x",
+    "rects": 28803,
+    "interp": 48.739990234375,
+    "drain": 1.684999942779541,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   },
+   "numeric parse": {
+    "name": "numeric parse",
+    "rects": 28803,
+    "interp": 50.93017578125,
+    "drain": 1.190000057220459,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   },
+   "decode only (no pen)": {
+    "name": "decode only (no pen)",
+    "rects": 28803,
+    "interp": 76.530029296875,
+    "drain": 1.8849999904632568,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   },
+   "base": {
+    "name": "base",
+    "rects": 28803,
+    "interp": 88.97509765625,
+    "drain": 2.4800000190734863,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   },
+   "change x by": {
+    "name": "change x by",
+    "rects": 28803,
+    "interp": 97.875,
+    "drain": 1.434999942779541,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   }
+  },
+  {
+   "hoisted constants": {
+    "name": "hoisted constants",
+    "rects": 28803,
+    "interp": 139.60498046875,
+    "drain": 4.630000114440918,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   },
+   "hoisted + set x": {
+    "name": "hoisted + set x",
+    "rects": 28803,
+    "interp": 93.059814453125,
+    "drain": 1.5799999237060547,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   },
+   "numeric parse": {
+    "name": "numeric parse",
+    "rects": 28803,
+    "interp": 77.044921875,
+    "drain": 2.1600000858306885,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   },
+   "decode only (no pen)": {
+    "name": "decode only (no pen)",
+    "rects": 28803,
+    "interp": 80.68994140625,
+    "drain": 2.440000057220459,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   },
+   "base": {
+    "name": "base",
+    "rects": 28803,
+    "interp": 95.39501953125,
+    "drain": 1.4100000858306885,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   },
+   "change x by": {
+    "name": "change x by",
+    "rects": 28803,
+    "interp": 110.530029296875,
+    "drain": 3.3350000381469727,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   },
+   "set x": {
+    "name": "set x",
+    "rects": 28803,
+    "interp": 106.014892578125,
+    "drain": 5.8399999141693115,
+    "mae": 43.08451736111111,
+    "exactPct": 0,
+    "sameAsBase": true
+   }
+  }
+ ]
+}

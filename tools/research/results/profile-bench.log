@@ -1,0 +1,26 @@
+total profiled ms 52391
+  33538 ms (program) :-1
+   5752 ms timeElapsed vendors~editor~embed~fullscreen~player.d:1
+   3579 ms (idle) :-1
+   2631 ms stepThreads vendors~editor~embed~fullscreen~player.d:1
+   1790 ms gen0 :85
+   1136 ms now :77
+   1009 ms a vendors~editor~embed~fullscreen~player.d:1
+    815 ms _step vendors~editor~embed~fullscreen~player.d:1
+    764 ms stepThread vendors~editor~embed~fullscreen~player.d:1
+    472 ms (garbage collector) :-1
+    169 ms _drawLineOnBuffer vendors~editor~embed~fullscreen~player.d:1
+     88 ms drawLine vendors~editor~embed~fullscreen~player.d:1
+     80 ms fun0_run_variant_v__ :82
+     69 ms setXY vendors~editor~embed~fullscreen~player.d:1
+     49 ms mod :72
+     27 ms updatePosition vendors~editor~embed~fullscreen~player.d:1
+     21 ms readPixels :-1
+     19 ms descendStackedBlock vendors~editor~embed~fullscreen~player.d:1
+     18 ms bufferData :-1
+     18 ms AudioContext :-1
+     17 ms _getPenState vendors~editor~embed~fullscreen~player.d:1
+     14 ms updateDrawablePosition vendors~editor~embed~fullscreen~player.d:1
+     14 ms _onTargetMoved vendors~editor~embed~fullscreen~player.d:1
+     13 ms _updateGlows vendors~editor~embed~fullscreen~player.d:1
+     13 ms _getPenLayerID vendors~editor~embed~fullscreen~player.d:1

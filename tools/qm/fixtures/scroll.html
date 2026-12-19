@@ -1,0 +1,15 @@
+<!doctype html>
+<!-- Scroll-heavy page: long text with coloured blocks; the caller scrolls between capture bursts. -->
+<style>body{margin:0;font:15px/1.5 Georgia,serif;background:#fdfdf8;color:#222} .blk{width:260px;height:110px;float:right;margin:0 0 8px 12px}</style>
+<body><div id="d"></div><script>
+const d = document.getElementById('d');
+let s = '';
+for (let p = 0; p < 260; p++) {
+  let words = [];
+  for (let w = 0; w < 60; w++) words.push('word' + ((p * 61 + w * 37) % 9973));
+  s += `<p><span class="blk" style="background:hsl(${(p * 47) % 360} 60% ${30 + (p * 13) % 40}%)"></span>` +
+       `<b>Paragraph ${p}.</b> ` + words.join(' ') + '</p>';
+}
+d.innerHTML = s;
+window.__scroll = (px) => window.scrollTo(0, px);
+</script></body>

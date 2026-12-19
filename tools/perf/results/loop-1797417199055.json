@@ -1,0 +1,58 @@
+{
+ "args": {
+  "configs": "D",
+  "seconds": "5",
+  "reps": "4",
+  "tick": "50",
+  "out": "/home/rewis/orca/workspaces/scratch-browser/manta/tools/perf/results"
+ },
+ "load": [
+  6.95,
+  6.51,
+  7.19
+ ],
+ "all": {
+  "D C + pipelined capture": [
+   {
+    "name": "D C + pipelined capture",
+    "fps": 7.7991561069368665,
+    "rects": 362,
+    "sendAck": 110.89013671875,
+    "latMed": 330.8720703125,
+    "latP95": 492.0888671875,
+    "coverage": 0.37623762376237624,
+    "capMed": 120.15087890625
+   },
+   {
+    "name": "D C + pipelined capture",
+    "fps": 8.198907879848818,
+    "rects": 370,
+    "sendAck": 76.44140625,
+    "latMed": 299.829345703125,
+    "latP95": 487.967529296875,
+    "coverage": 0.38235294117647056,
+    "capMed": 66.283935546875
+   },
+   {
+    "name": "D C + pipelined capture",
+    "fps": 7.799693420253745,
+    "rects": 346,
+    "sendAck": 85.75830078125,
+    "latMed": 291.310302734375,
+    "latP95": 642.063232421875,
+    "coverage": 0.37623762376237624,
+    "capMed": 67.182373046875
+   },
+   {
+    "name": "D C + pipelined capture",
+    "fps": 5.8004911158005275,
+    "rects": 359,
+    "sendAck": 89.424560546875,
+    "latMed": 369.922607421875,
+    "latP95": 813.03076171875,
+    "coverage": 0.2828282828282828,
+    "capMed": 74.848876953125
+   }
+  ]
+ }
+}

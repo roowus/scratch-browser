@@ -1,0 +1,48 @@
+click mapping: 40 (r,Z) combos, 1080 clicks, 1080 on the element visible at that pixel, 40 samples skipped (anti-aliased edge pixel), 19693 ms
+  r=1 Z=0.25 scene=960x672 layout=3840x2688 d=0.25 shot=960x672 28/28
+  r=1 Z=0.5 scene=960x672 layout=1920x1344 d=0.5 shot=960x672 28/28
+  r=1 Z=0.9 scene=960x672 layout=1067x747 d=0.9 shot=960x672 28/28
+  r=1 Z=1 scene=960x672 layout=960x672 d=1 shot=960x672 28/28
+  r=1 Z=1.1 scene=960x672 layout=873x611 d=1.1 shot=960x672 28/28
+  r=1 Z=1.5 scene=960x672 layout=640x448 d=1.5 shot=960x672 28/28
+  r=1 Z=1.75 scene=960x672 layout=549x384 d=1.75 shot=960x672 28/28
+  r=1 Z=2 scene=960x672 layout=480x336 d=2 shot=960x672 28/28
+  r=1 Z=3 scene=960x672 layout=320x224 d=3 shot=960x672 28/28
+  r=1 Z=5 scene=960x672 layout=192x135 d=5 shot=960x672 28/28
+  r=1.5 Z=0.25 scene=640x448 layout=3840x2688 d=0.1667 shot=640x448 26/26 (+2 edge)
+  r=1.5 Z=0.5 scene=640x448 layout=1920x1344 d=0.3333 shot=640x448 26/26 (+2 edge)
+  r=1.5 Z=0.9 scene=640x448 layout=1067x747 d=0.6 shot=640x448 28/28
+  r=1.5 Z=1 scene=640x448 layout=960x672 d=0.6667 shot=640x448 24/24 (+4 edge)
+  r=1.5 Z=1.1 scene=640x448 layout=873x611 d=0.7333 shot=640x448 27/27 (+1 edge)
+  r=1.5 Z=1.5 scene=640x448 layout=640x448 d=1 shot=640x448 28/28
+  r=1.5 Z=1.75 scene=640x448 layout=549x384 d=1.1667 shot=640x448 27/27 (+1 edge)
+  r=1.5 Z=2 scene=640x448 layout=480x336 d=1.3333 shot=640x448 28/28
+  r=1.5 Z=3 scene=640x448 layout=320x224 d=2 shot=640x448 28/28
+  r=1.5 Z=5 scene=640x448 layout=192x135 d=3.3333 shot=640x448 27/27 (+1 edge)
+  r=2 Z=0.25 scene=480x336 layout=3840x2688 d=0.125 shot=480x336 28/28
+  r=2 Z=0.5 scene=480x336 layout=1920x1344 d=0.25 shot=480x336 28/28
+  r=2 Z=0.9 scene=480x336 layout=1067x747 d=0.45 shot=480x336 28/28
+  r=2 Z=1 scene=480x336 layout=960x672 d=0.5 shot=480x336 28/28
+  r=2 Z=1.1 scene=480x336 layout=873x611 d=0.55 shot=480x336 28/28
+  r=2 Z=1.5 scene=480x336 layout=640x448 d=0.75 shot=480x336 28/28
+  r=2 Z=1.75 scene=480x336 layout=549x384 d=0.875 shot=480x336 27/27 (+1 edge)
+  r=2 Z=2 scene=480x336 layout=480x336 d=1 shot=480x336 28/28
+  r=2 Z=3 scene=480x336 layout=320x224 d=1.5 shot=480x336 28/28
+  r=2 Z=5 scene=480x336 layout=192x135 d=2.5 shot=480x336 28/28
+  r=4 Z=0.25 scene=240x168 layout=3840x2688 d=0.0625 shot=240x168 25/25 (+3 edge)
+  r=4 Z=0.5 scene=240x168 layout=1920x1344 d=0.125 shot=240x168 27/27 (+1 edge)
+  r=4 Z=0.9 scene=240x168 layout=1067x747 d=0.225 shot=240x168 19/19 (+9 edge)
+  r=4 Z=1 scene=240x168 layout=960x672 d=0.25 shot=240x168 28/28
+  r=4 Z=1.1 scene=240x168 layout=873x611 d=0.275 shot=240x168 22/22 (+6 edge)
+  r=4 Z=1.5 scene=240x168 layout=640x448 d=0.375 shot=240x168 25/25 (+3 edge)
+  r=4 Z=1.75 scene=240x168 layout=549x384 d=0.4375 shot=240x168 22/22 (+6 edge)
+  r=4 Z=2 scene=240x168 layout=480x336 d=0.5 shot=240x168 28/28
+  r=4 Z=3 scene=240x168 layout=320x224 d=0.75 shot=240x168 28/28
+  r=4 Z=5 scene=240x168 layout=192x135 d=1.25 shot=240x168 28/28
+odd sizes: 481x337@0.9:22/22 481x337@1.1:26/26 481x337@1.75:26/26 481x337@2.5:26/26 481x337@5:27/27 333x211@0.9:19/19 333x211@1.1:25/25 333x211@1.75:25/25 333x211@2.5:26/26 333x211@5:27/27 641x449@0.9:24/24 641x449@1.1:25/25 641x449@1.75:28/28 641x449@2.5:27/27 641x449@5:27/27
+wheel: scene 960 Z=1 (d=1) scroll of 100 scene px via mapping -> scrollY 100 css = 100 scene px | raw wheel(100) -> 100 css = 100 scene px
+wheel: scene 960 Z=2 (d=2) scroll of 100 scene px via mapping -> scrollY 50 css = 100 scene px | raw wheel(100) -> 100 css = 200 scene px
+wheel: scene 960 Z=0.5 (d=0.5) scroll of 100 scene px via mapping -> scrollY 200 css = 100 scene px | raw wheel(100) -> 100 css = 50 scene px
+wheel: scene 480 Z=1 (d=0.5) scroll of 100 scene px via mapping -> scrollY 200 css = 100 scene px | raw wheel(100) -> 100 css = 50 scene px
+wheel: scene 480 Z=2 (d=1) scroll of 100 scene px via mapping -> scrollY 100 css = 100 scene px | raw wheel(100) -> 100 css = 100 scene px
+wheel: scene 960 Z=5 (d=5) scroll of 100 scene px via mapping -> scrollY 20 css = 100 scene px | raw wheel(100) -> 100 css = 500 scene px

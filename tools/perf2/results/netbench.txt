@@ -1,0 +1,84 @@
+
+### hackernews: 11 messages, 4161 KB uncompressed (first message 977 KB)
+| link | config | wire KB (all) | full frame ms | small diff ms | scroll diff ms |
+|---|---|---|---|---|---|
+| unlimited +30 ms | off | 4161 | 36 | 31 | 35 |
+| unlimited +30 ms | default (L1, 1 KB window, fresh) | 1210 | 68 | 31 | 55 |
+| unlimited +30 ms | L1, 32 KB window, fresh | 1339 | 53 | 32 | 53 |
+| unlimited +30 ms | L1, 1 KB window, takeover | 1209 | 71 | 32 | 55 |
+| unlimited +30 ms | L3, 1 KB window, fresh | 1180 | 63 | 31 | 55 |
+| unlimited +30 ms | L6, 1 KB window, fresh | 1032 | 76 | 32 | 79 |
+| 2000 KB/s +30 ms | off | 4161 | 521 | 36 | 521 |
+| 2000 KB/s +30 ms | default (L1, 1 KB window, fresh) | 1210 | 202 | 33 | 203 |
+| 2000 KB/s +30 ms | L1, 32 KB window, fresh | 1339 | 212 | 35 | 213 |
+| 2000 KB/s +30 ms | L1, 1 KB window, takeover | 1209 | 194 | 34 | 204 |
+| 2000 KB/s +30 ms | L3, 1 KB window, fresh | 1180 | 208 | 35 | 196 |
+| 2000 KB/s +30 ms | L6, 1 KB window, fresh | 1032 | 201 | 32 | 197 |
+| 500 KB/s +30 ms | off | 4161 | 1986 | 54 | 1985 |
+| 500 KB/s +30 ms | default (L1, 1 KB window, fresh) | 1210 | 617 | 40 | 622 |
+| 500 KB/s +30 ms | L1, 32 KB window, fresh | 1339 | 699 | 40 | 680 |
+| 500 KB/s +30 ms | L1, 1 KB window, takeover | 1209 | 614 | 38 | 621 |
+| 500 KB/s +30 ms | L3, 1 KB window, fresh | 1180 | 625 | 38 | 605 |
+| 500 KB/s +30 ms | L6, 1 KB window, fresh | 1032 | 585 | 38 | 575 |
+| 150 KB/s +30 ms | off | 4161 | 6547 | 104 | 6543 |
+| 150 KB/s +30 ms | default (L1, 1 KB window, fresh) | 1210 | 1934 | 54 | 1943 |
+| 150 KB/s +30 ms | L1, 32 KB window, fresh | 1339 | 2133 | 56 | 2139 |
+| 150 KB/s +30 ms | L1, 1 KB window, takeover | 1209 | 1929 | 54 | 1932 |
+| 150 KB/s +30 ms | L3, 1 KB window, fresh | 1180 | 1881 | 53 | 1889 |
+| 150 KB/s +30 ms | L6, 1 KB window, fresh | 1032 | 1674 | 52 | 1687 |
+
+### wikipedia: 11 messages, 6595 KB uncompressed (first message 977 KB)
+| link | config | wire KB (all) | full frame ms | small diff ms | scroll diff ms |
+|---|---|---|---|---|---|
+| unlimited +30 ms | off | 6595 | 33 | 31 | 35 |
+| unlimited +30 ms | default (L1, 1 KB window, fresh) | 1911 | 98 | 32 | 66 |
+| unlimited +30 ms | L1, 32 KB window, fresh | 2122 | 66 | 32 | 64 |
+| unlimited +30 ms | L1, 1 KB window, takeover | 1910 | 82 | 32 | 73 |
+| unlimited +30 ms | L3, 1 KB window, fresh | 1866 | 91 | 34 | 83 |
+| unlimited +30 ms | L6, 1 KB window, fresh | 1629 | 81 | 34 | 94 |
+| 2000 KB/s +30 ms | off | 6595 | 522 | 38 | 520 |
+| 2000 KB/s +30 ms | default (L1, 1 KB window, fresh) | 1911 | 207 | 34 | 198 |
+| 2000 KB/s +30 ms | L1, 32 KB window, fresh | 2122 | 207 | 34 | 201 |
+| 2000 KB/s +30 ms | L1, 1 KB window, takeover | 1910 | 197 | 35 | 204 |
+| 2000 KB/s +30 ms | L3, 1 KB window, fresh | 1866 | 205 | 33 | 189 |
+| 2000 KB/s +30 ms | L6, 1 KB window, fresh | 1629 | 193 | 33 | 195 |
+| 500 KB/s +30 ms | off | 6595 | 1985 | 60 | 1985 |
+| 500 KB/s +30 ms | default (L1, 1 KB window, fresh) | 1911 | 619 | 40 | 611 |
+| 500 KB/s +30 ms | L1, 32 KB window, fresh | 2122 | 673 | 41 | 666 |
+| 500 KB/s +30 ms | L1, 1 KB window, takeover | 1910 | 620 | 40 | 615 |
+| 500 KB/s +30 ms | L3, 1 KB window, fresh | 1866 | 604 | 40 | 601 |
+| 500 KB/s +30 ms | L6, 1 KB window, fresh | 1629 | 561 | 40 | 551 |
+| 150 KB/s +30 ms | off | 6595 | 6544 | 132 | 6543 |
+| 150 KB/s +30 ms | default (L1, 1 KB window, fresh) | 1911 | 1930 | 62 | 1902 |
+| 150 KB/s +30 ms | L1, 32 KB window, fresh | 2122 | 2126 | 66 | 2098 |
+| 150 KB/s +30 ms | L1, 1 KB window, takeover | 1910 | 1933 | 62 | 1895 |
+| 150 KB/s +30 ms | L3, 1 KB window, fresh | 1866 | 1883 | 62 | 1854 |
+| 150 KB/s +30 ms | L6, 1 KB window, fresh | 1629 | 1703 | 60 | 1669 |
+
+### fixture: 11 messages, 4265 KB uncompressed (first message 977 KB)
+| link | config | wire KB (all) | full frame ms | small diff ms | scroll diff ms |
+|---|---|---|---|---|---|
+| unlimited +30 ms | off | 4265 | 38 | 31 | 34 |
+| unlimited +30 ms | default (L1, 1 KB window, fresh) | 1226 | 116 | 33 | 54 |
+| unlimited +30 ms | L1, 32 KB window, fresh | 1359 | 52 | 35 | 49 |
+| unlimited +30 ms | L1, 1 KB window, takeover | 1226 | 57 | 31 | 51 |
+| unlimited +30 ms | L3, 1 KB window, fresh | 1197 | 89 | 33 | 70 |
+| unlimited +30 ms | L6, 1 KB window, fresh | 1045 | 113 | 34 | 78 |
+| 2000 KB/s +30 ms | off | 4265 | 521 | 36 | 521 |
+| 2000 KB/s +30 ms | default (L1, 1 KB window, fresh) | 1226 | 205 | 35 | 210 |
+| 2000 KB/s +30 ms | L1, 32 KB window, fresh | 1359 | 217 | 35 | 218 |
+| 2000 KB/s +30 ms | L1, 1 KB window, takeover | 1226 | 202 | 35 | 200 |
+| 2000 KB/s +30 ms | L3, 1 KB window, fresh | 1197 | 254 | 34 | 192 |
+| 2000 KB/s +30 ms | L6, 1 KB window, fresh | 1045 | 229 | 34 | 209 |
+| 500 KB/s +30 ms | off | 4265 | 1985 | 53 | 1985 |
+| 500 KB/s +30 ms | default (L1, 1 KB window, fresh) | 1226 | 632 | 40 | 620 |
+| 500 KB/s +30 ms | L1, 32 KB window, fresh | 1359 | 687 | 39 | 679 |
+| 500 KB/s +30 ms | L1, 1 KB window, takeover | 1226 | 674 | 40 | 616 |
+| 500 KB/s +30 ms | L3, 1 KB window, fresh | 1197 | 602 | 38 | 618 |
+| 500 KB/s +30 ms | L6, 1 KB window, fresh | 1045 | 561 | 40 | 556 |
+| 150 KB/s +30 ms | off | 4265 | 6543 | 110 | 6543 |
+| 150 KB/s +30 ms | default (L1, 1 KB window, fresh) | 1226 | 1912 | 55 | 1925 |
+| 150 KB/s +30 ms | L1, 32 KB window, fresh | 1359 | 2101 | 56 | 2125 |
+| 150 KB/s +30 ms | L1, 1 KB window, takeover | 1226 | 1909 | 56 | 1924 |
+| 150 KB/s +30 ms | L3, 1 KB window, fresh | 1197 | 1862 | 54 | 1879 |
+| 150 KB/s +30 ms | L6, 1 KB window, fresh | 1045 | 1687 | 51 | 1676 |

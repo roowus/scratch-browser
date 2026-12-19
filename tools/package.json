@@ -1,0 +1,19 @@
+{
+  "name": "scratch-browser-tools",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "private": "true",
+  "dependencies": {
+    "playwright": "^1.66.0",
+    "sharp": "^0.35.6",
+    "ws": "^8.23.2"
+  }
+}

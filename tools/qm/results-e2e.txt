@@ -1,0 +1,19 @@
+frames ready: png960=645.12kpx cdp85=645.12kpx cdp85q128=645.12kpx halfj70=645.12kpx halfj70q128=645.12kpx
+running mode png960 ...
+   {"mode":"png960","fps":0.3332968654267931,"digits":2999996,"sends":3,"mae":null}
+running mode cdp85 ...
+   {"mode":"cdp85","fps":0.6666185473102649,"digits":2999984,"sends":5,"mae":null}
+running mode cdp85q128 ...
+   {"mode":"cdp85q128","fps":2.832987740183713,"digits":276158,"sends":17,"mae":null}
+running mode halfj70 ...
+   {"mode":"halfj70","fps":0.4999754854142283,"digits":2999973,"sends":4,"mae":null}
+running mode halfj70q128 ...
+   {"mode":"halfj70q128","fps":4.33271399640831,"digits":184789,"sends":26,"mae":null}
+
+| mode | acked updates/s | digits/frame | final stage MAE |
+|---|---|---|---|
+| png960 | 0.3 | 2,999,996 | NaN |
+| cdp85 | 0.7 | 2,999,984 | NaN |
+| cdp85q128 | 2.8 | 276,158 | NaN |
+| halfj70 | 0.5 | 2,999,973 | NaN |
+| halfj70q128 | 4.3 | 184,789 | NaN |

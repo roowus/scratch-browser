@@ -1,0 +1,31 @@
+# systemd unit for the PYTHON claim bridge. SHIPPED STOPPED: copy to
+# /etc/systemd/system/scratch-bridge-py.service on the VPS, create the env file, then
+# `systemctl daemon-reload && systemctl enable --now scratch-bridge-py` ONLY after the Node
+# bridge profile is DOWN (see README.md -- never run both: they would double-mint).
+#
+#   sudo cp tools/bridge-py/scratch-bridge-py.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl start scratch-bridge-py        # NOT enable: this is an experiment, kept manual
+
+[Unit]
+Description=scratch-browser claim bridge (Python/scratchattach parallel path)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/scratch-browser/tools/bridge-py
+# The venv with scratchattach + websocket-client: python3 -m venv venv --without-pip is NOT
+# needed on the VPS; create it with get-pip like the deploy README says (python3-venv is absent).
+ExecStart=/home/ubuntu/scratch-browser/tools/bridge-py/venv/bin/python bridge.py
+EnvironmentFile=/home/ubuntu/scratch-browser/deploy/.env.bridge-py
+Restart=always
+RestartSec=5
+# No new privileges + private tmp: same hardening spirit as the compose bridge service.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/home/ubuntu/scratch-browser/tools/bridge-py
+
+[Install]
+WantedBy=multi-user.target

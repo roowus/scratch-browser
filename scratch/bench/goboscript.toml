@@ -1,0 +1,9 @@
+# Pen speed benchmark, see docs/bench.md. Same stage and pen settings as scratch/browser so the numbers transfer.
+frame_rate = 60
+no_miscellaneous_limits = true
+no_sprite_fencing = true
+frame_interpolation = false
+# normal pen (draws on the stage's own pixel grid), exactly like scratch/browser/goboscript.toml
+high_quality_pen = false
+stage_width = 960
+stage_height = 720

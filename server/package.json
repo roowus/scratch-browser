@@ -1,0 +1,24 @@
+{
+  "name": "scratch-browser-server",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "directories": {
+    "test": "test"
+  },
+  "scripts": {
+    "test": "node --test",
+    "start": "node src/index.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "private": "true",
+  "dependencies": {
+    "patchright": "^1.66.0",
+    "playwright": "^1.66.0",
+    "sharp": "^0.35.6",
+    "ws": "^8.23.2"
+  }
+}

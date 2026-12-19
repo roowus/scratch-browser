@@ -1,0 +1,8 @@
+[Unit]
+Description=Scratch Browser health probe + self-heal (restarts app after 3 consecutive failures)
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/sb-health.sh
+# Only ever 'docker compose restart app' — never up -d, never recreate.

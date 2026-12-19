@@ -1,0 +1,7 @@
+page: http://127.0.0.1:42183/pf/long.html
+| config | ws extension | server wrote KB | frames | settled after s | stage vs server MAE | bad px % | page errors |
+|---|---|---|---|---|---|---|---|
+| off | (none) | 2178 | 5 | 17.6 | 0.03 | 0.00 | 0  |
+| deflate | permessage-deflate | 622 | 5 | 22.3 | 0.03 | 0.00 | 0  |
+| screencast | (none) | 2178 | 5 | 14.1 | 0.03 | 0.00 | 0  |
+| both | permessage-deflate | 622 | 5 | 14.6 | 0.03 | 0.00 | 0  |

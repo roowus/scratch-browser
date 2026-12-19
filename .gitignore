@@ -1,0 +1,5 @@
+node_modules/
+*.sb3
+.DS_Store
+player/
+__pycache__/

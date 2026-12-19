@@ -1,0 +1,6 @@
+[Unit]
+Description=Scratch Browser analytics collector (parse app log deltas into stats.jsonl)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/sb-analytics.py

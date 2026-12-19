@@ -1,0 +1,20 @@
+<!doctype html><meta charset=utf-8><title>long text page</title>
+<style>body{margin:0;font:14px/18px Verdana,sans-serif;color:#222;background:#f6f6ef}
+.h{background:#ff6600;padding:6px 10px;font-weight:bold}
+.row{padding:2px 10px}.row a{color:#000;text-decoration:none}.row small{color:#828282}
+.blk{margin:8px 10px;height:60px}</style>
+<div class=h>Scroll fixture <a href="/long2.html" id=next style="color:#000">next page</a></div>
+<div id=c></div>
+<script>
+let s = 1234567, rnd = () => (s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+const words = 'the quick brown fox jumps over lazy dog browser scratch pixel stream render chromium frame diff encode screenshot'.split(' ');
+const cols = ['#e74c3c', '#27ae60', '#2980b9', '#8e44ad', '#f39c12', '#16a085'];
+let html = '';
+for (let i = 0; i < 200; i++) {
+  const n = 4 + Math.floor(rnd() * 10);
+  const t = Array.from({ length: n }, () => words[Math.floor(rnd() * words.length)]).join(' ');
+  html += `<div class=row>${i + 1}. <a href="#">${t}</a> <small>(${Math.floor(rnd() * 999)} points)</small></div>`;
+  if (i % 25 == 24) html += `<div class=blk style="background:${cols[(i / 25) | 0 % 6]}"></div>`;
+}
+document.getElementById('c').innerHTML = html;
+</script>

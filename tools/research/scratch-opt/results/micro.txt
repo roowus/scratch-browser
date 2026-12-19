@@ -1,0 +1,23 @@
+┌─────────┬──────────────────────────────────────────────────────┬──────────────┬────────────────────┬────────────────────┬───┐
+│ (index) │ test                                                 │ unit         │ min                │ median             │ n │
+├─────────┼──────────────────────────────────────────────────────┼──────────────┼────────────────────┼────────────────────┼───┤
+│ 0       │ 'loop floor (idx, name fetch)'                       │ 'ns/iter'    │ '4.0'              │ '7.0'              │ 7 │
+│ 1       │ 'elif chain, string ==, 100 names (avg position 50)' │ 'ns/iter'    │ '1537.0'           │ '2003.0'           │ 7 │
+│ 2       │ 'elif chain, string ==, first name only (best case)' │ 'ns/iter'    │ '64.0'             │ '81.0'             │ 7 │
+│ 3       │ 'elif chain, string ==, last name only (worst case)' │ 'ns/iter'    │ '3115.0'           │ '3759.0'           │ 7 │
+│ 4       │ 'list index-of (item # of name in keys)'             │ 'ns/iter'    │ '1553.0'           │ '1872.0'           │ 7 │
+│ 5       │ 'elif chain, numeric ==, 100 indexes (avg 50)'       │ 'ns/iter'    │ '6.0'              │ '11.0'             │ 7 │
+│ 6       │ 'binary search on index, 7 numeric compares'         │ 'ns/iter'    │ '9.0'              │ '13.0'             │ 7 │
+│ 7       │ 'table lookup list[idx] (arithmetic dispatch)'       │ 'ns/iter'    │ '61.0'             │ '73.0'             │ 7 │
+│ 8       │ '8-way elif chain like on_key (7 string ==)'         │ 'ns/iter'    │ '226.0'            │ '421.0'            │ 7 │
+│ 9       │ 'inline loop body (floor)'                           │ 'ns/iter'    │ '2.0'              │ '4.0'              │ 7 │
+│ 10      │ 'call warp proc, 1 arg'                              │ 'ns/iter'    │ '7.0'              │ '10.0'             │ 7 │
+│ 11      │ 'call nowarp proc from warp loop (inherits warp)'    │ 'ns/iter'    │ '7.0'              │ '11.0'             │ 7 │
+│ 12      │ 'call warp proc, 3 args'                             │ 'ns/iter'    │ '6.0'              │ '12.0'             │ 7 │
+│ 13      │ 'globals instead of args'                            │ 'ns/iter'    │ '6.0'              │ '15.0'             │ 7 │
+│ 14      │ 'call proc with a local variable'                    │ 'ns/iter'    │ '6.0'              │ '11.0'             │ 7 │
+│ 15      │ 'nw_hat_loop'                                        │ 'ns/iter'    │ '360.0'            │ '360.0'            │ 1 │
+│ 16      │ 'nw_proc_loop'                                       │ 'ns/iter'    │ '410.0'            │ '410.0'            │ 1 │
+│ 17      │ 'idle_iters_per_s'                                   │ 's or count' │ 1747355            │ 1747355            │ 1 │
+│ 18      │ 'redraw_30_iters_sec'                                │ 's or count' │ 1.0159999772440642 │ 1.0159999772440642 │ 1 │
+└─────────┴──────────────────────────────────────────────────────┴──────────────┴────────────────────┴────────────────────┴───┘

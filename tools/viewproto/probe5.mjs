@@ -1,0 +1,11 @@
+import { launch, newPage, startFixtures } from './lib.mjs';
+const fx = await startFixtures(); const b = await launch();
+const { page, cdp } = await newPage(b);
+await page.goto(fx.base + '/probe');
+const scr = async (l) => console.log(l.padEnd(34), JSON.stringify(await page.evaluate(() => ({ sw: screen.width, sh: screen.height, iw: innerWidth, ow: outerWidth }))));
+await scr('initial (ctx screen 1920x1080)');
+await cdp.send('Emulation.setDeviceMetricsOverride', { width: 480, height: 336, deviceScaleFactor: 2, mobile: false });
+await scr('override w/o screenWidth');
+await cdp.send('Emulation.setDeviceMetricsOverride', { width: 480, height: 336, deviceScaleFactor: 2, mobile: false, screenWidth: 960, screenHeight: 540 });
+await scr('override screenWidth 960x540');
+await b.close(); await fx.close();

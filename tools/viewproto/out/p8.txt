@@ -1,0 +1,5 @@
+screencast (override on #cdp only); view device 480x336, layout 873x611: 873x611
+screencast (override on the screencast session too); view device 480x336, layout 873x611: 
+screencast (override on the screencast session only); view device 480x336, layout 873x611: 873x604, 873x611
+naive override+immediate screenshot (no settle wait): 60 switches, wrong size 0, stale content 0
+apply() ms median: with page.setViewportSize 34, override only 33

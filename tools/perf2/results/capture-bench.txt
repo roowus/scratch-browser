@@ -1,0 +1,29 @@
+machine: 4 cpus, load 2.2 1.9 1.6; 960x672; 6 s per run, 3 interleaved reps; medians
+
+| scenario | mode | updates/s (distinct states captured) | change->capture ms median [p95] | CPU % of one core (node + Chromium) | node alone % | screenshot() ms | diff+encode ms |
+|---|---|---|---|---|---|---|---|
+| idle | poll | 0.0 | - [-] | 6 | 3 | 60.2 | 51.7 |
+| idle | screencast | 0.0 | - [-] | 1 | 0 | 8.8 | 73.7 |
+| idle | sc33 | 0.0 | - [-] | 1 | 0 | 8.9 | 68.2 |
+| idle | sc50 | 0.0 | - [-] | 5 | 5 | 8.0 | 34.9 |
+| counter50 | poll | 17.5 | 68 [105] | 112 | 41 | 46.2 | 1.4 |
+| counter50 | screencast | 20.0 | 47 [86] | 107 | 43 | 9.3 | 1.8 |
+| counter50 | sc33 | 20.0 | 52 [86] | 123 | 45 | 9.8 | 1.8 |
+| counter50 | sc50 | 20.0 | 46 [82] | 119 | 44 | 8.7 | 1.7 |
+| counter100 | poll | 9.5 | 121 [174] | 103 | 37 | 74.5 | 2.5 |
+| counter100 | screencast | 10.0 | 48 [81] | 53 | 21 | 9.5 | 1.8 |
+| counter100 | sc33 | 10.0 | 54 [84] | 67 | 29 | 11.7 | 1.8 |
+| counter100 | sc50 | 10.0 | 74 [82] | 84 | 32 | 15.5 | 2.6 |
+| typing | poll | 7.8 | 108 [138] | 96 | 37 | 60.6 | 1.3 |
+| typing | screencast | 7.8 | 54 [95] | 48 | 20 | 11.3 | 1.2 |
+| typing | sc33 | 7.8 | 57 [83] | 69 | 27 | 9.9 | 1.4 |
+| typing | sc50 | 7.8 | 72 [84] | 85 | 31 | 15.3 | 1.6 |
+| spinner | poll | 0.0 | - [-] | 32 | 5 | 80.8 | 40.8 |
+| spinner | screencast | 59.2 | - [-] | 239 | 95 | 8.3 | 2.6 |
+| spinner | sc33 | 30.3 | - [-] | 160 | 57 | 7.7 | 2.2 |
+| spinner | sc50 | 20.0 | - [-] | 123 | 41 | 9.0 | 2.6 |
+| spinner | pollAlways | 17.3 | - [-] | 106 | 41 | 44.9 | 2.3 |
+| load | poll | 1.9 captures/nav | 141 [195]; settled 258 | 52 | - | - | - |
+| load | screencast | 2.0 captures/nav | 109 [136]; settled 231 | 39 | - | - | - |
+| load | sc33 | 2.0 captures/nav | 101 [145]; settled 253 | 39 | - | - | - |
+| load | sc50 | 2.0 captures/nav | 101 [130]; settled 244 | 37 | - | - | - |

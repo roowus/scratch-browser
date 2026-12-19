@@ -1,0 +1,17 @@
+<!doctype html><meta charset=utf-8><title>counter</title>
+<style>body{margin:0;background:#fff;font:16px sans-serif;color:#222}
+#n{position:absolute;left:40px;top:60px;font:bold 64px monospace;color:#c0392b}
+#b{position:absolute;left:400px;top:60px;width:80px;height:80px;background:#2980b9}
+p{position:absolute;left:40px;top:200px;width:700px}</style>
+<div id=n>0</div><div id=b></div>
+<p>Update-rate fixture. The counter and the square change every N ms (query ?ms=100). The rest of the page is static text.
+Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.</p>
+<script>
+const ms = Number(new URLSearchParams(location.search).get('ms') || 100);
+let n = 0; window.__ticks = [];
+setInterval(() => {
+  n++; document.getElementById('n').textContent = n;
+  document.getElementById('b').style.background = n % 2 ? '#e67e22' : '#2980b9';
+  window.__ticks.push(performance.timeOrigin + performance.now());
+}, ms);
+</script>

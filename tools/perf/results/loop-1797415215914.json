@@ -1,0 +1,38 @@
+{
+ "args": {
+  "configs": "E",
+  "seconds": "6",
+  "reps": "2",
+  "tick": "50",
+  "out": "/home/rewis/orca/workspaces/scratch-browser/manta/tools/perf/results"
+ },
+ "load": [
+  7.93,
+  8.55,
+  10.56
+ ],
+ "all": {
+  "E D + ring K=2": [
+   {
+    "name": "E D + ring K=2",
+    "fps": 4.997854518018999,
+    "rects": 424,
+    "sendAck": 284.5498046875,
+    "latMed": 554.294189453125,
+    "latP95": 903.1064453125,
+    "coverage": 0.23333333333333334,
+    "capMed": 127.603759765625
+   },
+   {
+    "name": "E D + ring K=2",
+    "fps": 6.3335315139052,
+    "rects": 362,
+    "sendAck": 190.279296875,
+    "latMed": 481.208740234375,
+    "latP95": 806.464599609375,
+    "coverage": 0.30833333333333335,
+    "capMed": 130.733642578125
+   }
+  ]
+ }
+}

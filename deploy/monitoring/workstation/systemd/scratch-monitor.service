@@ -1,0 +1,6 @@
+[Unit]
+Description=Scratch Browser uptime probe (workstation side)
+
+[Service]
+Type=oneshot
+ExecStart=%h/scratch-monitor/check.py
