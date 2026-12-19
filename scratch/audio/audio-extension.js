@@ -49,6 +49,8 @@
 (function (Scratch) {
   'use strict';
 
+  const EXT_ID = 'scratch-browser-audio'; // the extension's own id, mirrored to window for diagnostics
+
   /**
    * Pure gapless-chunk scheduler, split out so it can be unit-tested in Node (the tests require
    * this file as a module; in the browser `module` does not exist and the export is skipped).
@@ -526,6 +528,7 @@
     Scratch.extensions.register(ext);
     try {
       window.__sbAudioSandboxed = true;
+      window.__sbAudioExtensionId = EXT_ID;
     } catch {
       /* ignore */
     }

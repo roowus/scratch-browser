@@ -41,6 +41,8 @@
 (function (Scratch) {
   'use strict';
 
+  const EXT_ID = 'scratch-browser-clipboard'; // the extension's own id, mirrored to window for diagnostics
+
   /** Is the async Clipboard write API present and usable in this environment? */
   function available(nav) {
     const n = nav ?? (typeof navigator !== 'undefined' ? navigator : null);
@@ -255,6 +257,7 @@
     Scratch.extensions.register(ext);
     try {
       window.__sbClipSandboxed = true;
+      window.__sbClipExtensionId = EXT_ID;
     } catch {
       /* ignore */
     }
