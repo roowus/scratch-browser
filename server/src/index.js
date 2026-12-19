@@ -29,7 +29,8 @@
 //        ABUSE_CONTACT (a URL or mailto: named in the Via header every outbound page request carries; default
 //        "the operator of this service" -- docs/hosting.md "Abuse attribution and response"),
 //        ABUSE_LOG (OPT-IN path of a JSONL abuse-forensics log: one line per page request {sessionId, user,
-//        host, method, url} plus session start/end. OFF by default: it records where EVERY visitor browsed, one
+//        host, method, url}, one "nav" line per completed navigation {url, title} and session start/end.
+//        OFF by default: it records where EVERY visitor browsed, one
 //        shared file -- read the privacy trade-off in server/src/abuse.js and docs/hosting.md before enabling),
 //        ABUSE_LOG_MAX_BYTES (default 25 MB, the built-in rotation to <path>.1; 0 = never rotate here, an
 //        external logrotate/copytruncate owns the file),

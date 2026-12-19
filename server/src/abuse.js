@@ -14,8 +14,9 @@
 //    the honest "the operator of this service".
 //
 // 2. THE AUDIT LOG (createAbuseLog, below): an opt-in JSONL forensics log, one line per page
-//    request plus one line per session start/end. See the long header comment on createAbuseLog
-//    for what it stores and what it deliberately does not.
+//    request, one "nav" line per completed navigation (with the page's title, for the operator's
+//    browser-history view) and one line per session start/end. See the long header comment on
+//    createAbuseLog for what it stores and what it deliberately does not.
 
 import fs from 'node:fs';
 
@@ -35,6 +36,7 @@ export function viaValue(contact = abuseContact()) {
  *
  *   {"event":"session","sessionId":"k3x9f","user":"somevisitor","token":"AbC12x","ip":"203.0.113.7","ts":1730000000000}
  *   {"event":"request","sessionId":"k3x9f","user":"somevisitor","host":"victim.example","method":"GET","url":"https://victim.example/spam","via":true,"ip":"203.0.113.7","ts":1730000000123}
+ *   {"event":"nav","sessionId":"k3x9f","url":"https://victim.example/spam","title":"Victim - all about spam","ts":1730000001500}
  *   {"event":"session_end","sessionId":"k3x9f","user":"somevisitor","ts":1730000600000}
  *
  * It exists for ONE purpose: after an abuse report (the victim's timestamp + URL), correlate the
@@ -61,6 +63,9 @@ export const ABUSE_LOG_MAX_BYTES = 25 * 1024 * 1024;
 
 /** Handshake usernames are attacker-chosen strings; keep them short in the log. */
 const capUser = (u) => (typeof u === 'string' ? u.slice(0, 100) : u);
+
+/** Page titles are page-chosen strings (<title>); keep them short in the nav lines. */
+const capTitle = (t) => (typeof t === 'string' ? t.slice(0, 200) : t);
 
 /**
  * The visitor's IP (the ws connection's socket remote address, cloud.js remoteIp). IPv4-mapped IPv6
@@ -126,6 +131,17 @@ export function createAbuseLog(filePath, { maxBytes = ABUSE_LOG_MAX_BYTES, now =
           ts: now(),
         }),
       );
+    },
+    /**
+     * One line per completed navigation, written when the page's title is known (session.js logs it
+     * from the title refresh after the load events): the browser-history view of the operator's
+     * /private page reads these. The url is the committed page URL read together with the title, so
+     * the pair always belongs to the same navigation (redirects resolve to the final URL). Not every
+     * request line has a nav (subresources never do), and a reload of an unchanged page is deduped
+     * (same url + title as the previous nav = no line).
+     */
+    nav({ sessionId, url, title }) {
+      write(JSON.stringify({ event: 'nav', sessionId, url, title: capTitle(title), ts: now() }));
     },
     /** One line when the connection (and with it the browser session) ends. */
     sessionEnd({ sessionId, user }) {

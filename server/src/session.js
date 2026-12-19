@@ -555,7 +555,8 @@ const MUTATION_COUNTER_SCRIPT = `(() => {
  *  user               the visitor's self-reported TurboWarp username (handshake), used by the audit log only
  *  ip                 the visitor's IP (the ws connection's socket address, cloud.js remoteIp), for the audit log only
  *  audit              OPT-IN abuse audit log writer (abuse.js createAbuseLog, env ABUSE_LOG): one line per page request that
- *                     passed policy. null (the default) = nothing is logged.
+ *                     passed policy plus one "nav" line per completed navigation (title known, session.js #logNav). null
+ *                     (the default) = nothing is logged.
  *  captureFormat      'png' (default) or 'jpeg': the wire format of BOTH the screencast (Page.startScreencast) and the
  *                     captureScreenshot path. JPEG is the video-mode capture (docs/video-mode.md): it is CHEAPER than PNG on
  *                     heavy content and its grain is removed by the LiveSession's posterise transform before diffing. screenshot()
@@ -571,6 +572,8 @@ export class BrowserSession extends EventEmitter {
   #title = '';
   #loading = null; // url while loading
   #requestedUrl = '';
+  #navUrl = ''; // url of the most recent committed navigation (the url a nav line's title belongs to)
+  #lastNav = null; // {url, title} of the last logged nav line (dedupes re-reads of an unchanged page)
   #lastStatus = '';
   #dirtyTimer = null;
   #pollTimer = null;
@@ -889,6 +892,7 @@ export class BrowserSession extends EventEmitter {
     page.on('requestfailed', settled);
     page.on('framenavigated', (f) => {
       if (f === page.mainFrame()) {
+        this.#navUrl = f.url(); // committed navigation target: what a nav line's title belongs to
         this.#refreshTitle();
         this.#markDirty();
       }
@@ -937,12 +941,57 @@ export class BrowserSession extends EventEmitter {
   #refreshTitle() {
     const page = this.#page;
     if (!page || this.#closed) return;
+    const navUrl = this.#navUrl; // captured NOW: the title read below belongs to this navigation
     page
       .title()
       .then((t) => {
         if (this.#closed) return;
         this.#title = t;
         this.#status();
+        this.#logNav(navUrl);
+      })
+      .catch(() => {});
+  }
+
+  /**
+   * The opt-in audit log's "nav" line (abuse.js): the completed navigation as a browser-history
+   * entry. The title arrives asynchronously after the load events, so the line is written HERE —
+   * once BOTH the title and the URL it belongs to are known: the url is remembered from the
+   * navigation itself (#navUrl, the committed target) and captured when the title refresh is
+   * requested; the read itself is ONE page evaluation (location.href + document.title in the same
+   * tick of the same document), so a title can never be paired with another page's url — not with
+   * Chromium's provisional "Loading <url>" title, and not when a further navigation overtook the
+   * read (that page's own refresh logs it instead). Requests of the same page are deduped by
+   * url+title; subresources never produce a line. Gated on ABUSE_LOG (this.#opts.audit is null
+   * without it) and never allowed to break anything.
+   *
+   * @param {string} navUrl the committed navigation url captured when this title refresh was requested
+   */
+  #logNav(navUrl) {
+    const audit = this.#opts.audit;
+    if (!audit || typeof audit.nav !== 'function') return;
+    const page = this.#page;
+    if (!page || this.#closed || !navUrl) return;
+    const pair = page
+      .evaluate(() => ({ url: location.href, title: document.title }))
+      .catch(() => null); // context destroyed mid-navigation (or page gone): the next refresh retries
+    // A hung renderer must not pile up pending evaluations: give the read 2 s, then give up.
+    Promise.race([pair, new Promise((r) => setTimeout(() => r(null), 2000).unref?.())])
+      .then((p) => {
+        if (!p || this.#closed) return;
+        const { url, title } = p;
+        // The page has moved on since this refresh was requested (a faster navigation overtook the
+        // read): its own refresh logs that pair, this one is dropped rather than mis-paired.
+        if (!url || url !== navUrl) return;
+        if (url === 'about:blank' || url.startsWith('chrome-error:') || /^(data|blob):/i.test(url)) return;
+        const last = this.#lastNav;
+        if (last && last.url === url && last.title === title) return; // unchanged page re-read (load + navigation end + ...)
+        this.#lastNav = { url, title };
+        try {
+          audit.nav({ sessionId: this.#opts.sessionId, url, title });
+        } catch {
+          /* logging must never break the session */
+        }
       })
       .catch(() => {});
   }
@@ -1170,6 +1219,7 @@ export class BrowserSession extends EventEmitter {
     }
     return this.#navigation('goto', async (page) => {
       this.#requestedUrl = checked.url;
+      this.#navUrl = checked.url; // a nav line's title belongs to this navigation (framenavigated re-sets it on redirect)
       this.#beginLoading(checked.url);
       await page.goto(checked.url, { timeout: this.#opts.navigationTimeoutMs, waitUntil: 'domcontentloaded' });
     });

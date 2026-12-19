@@ -427,6 +427,7 @@ disables the internal rotation for deployments that hand the file to logrotate i
 ```json
 {"event":"session","sessionId":"k3x9f","user":"somevisitor","token":"AbCdEf","ip":"203.0.113.7","ts":1730000000000}
 {"event":"request","sessionId":"k3x9f","user":"somevisitor","host":"victim.example","method":"GET","url":"https://victim.example/spam","via":true,"ip":"203.0.113.7","ts":1730000000123}
+{"event":"nav","sessionId":"k3x9f","url":"https://victim.example/spam","title":"Victim - all about spam","ts":1730000001500}
 {"event":"session_end","sessionId":"k3x9f","user":"somevisitor","ts":1730000600000}
 ```
 
@@ -446,6 +447,11 @@ Nothing else is logged: no cookies, no bodies, no auth headers. What the fields 
   analytics page joins the two by the token prefix.
 - `host`/`method`/`url` — the request that actually went out (policy-passed; blocked requests
   never reached a victim and are not logged; `data:`/`blob:` never touch the network).
+- `nav` lines — written when a navigation completes and the page's `<title>` is known
+  (`session.js` logs it from the title refresh; the url is the committed target of THAT
+  navigation, never mixed with another page's title). Not forensics — these power the
+  browser-history view of the operator's `/private` page (6d): time, page title, URL. A
+  subresource never produces one, and a reload of an unchanged page is deduped.
 
 **Privacy trade-off — decide per deployment before enabling.** The log is a record of what
 visitors *did* with the browser, and every session's requests land in the same file: turning
@@ -500,7 +506,9 @@ truth — this section explains WHAT and WHY).
   rotator; logrotate: daily / 25 MB / keep 4, copytruncate). Per session: start, the
   self-reported Scratch/TurboWarp username, the proxy-side IP (the app sits behind Caddy,
   so this is Caddy's address — see the `ip` caveat in 6b), end. Per request: the full URL
-  visited. **This is visitors' browsing history.**
+  visited. Per completed navigation: a `nav` line with the page's title (the `/private`
+  drill-down renders these as a browser-history view: time, title, URL). **This is
+  visitors' browsing history.**
 - `/var/lib/sb-analytics/caddy-access.jsonl` — distilled Caddy access log for the
   scratch-browser.roow.us site only (`sb-caddylog.py`, 1-min timer): ts, remote_ip (the
   REAL visitor IP — Caddy terminates TLS directly), method, path, status, user_agent.

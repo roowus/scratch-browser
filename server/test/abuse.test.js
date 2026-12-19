@@ -240,8 +240,71 @@ test('createAbuseLog: a write failure (unwritable path) never throws', () => {
   assert.doesNotThrow(() => {
     log.sessionStart({ sessionId: 's', user: 'u', token: 't' });
     log.request({ sessionId: 's', user: 'u', host: 'h', method: 'GET', url: 'https://h/', via: true });
+    log.nav({ sessionId: 's', url: 'https://h/', title: 'h' });
     log.close();
   });
+});
+
+// ---- the nav lines (browser-history entries: title + url, written when the title is known) -----------
+
+test('createAbuseLog: nav lines carry exactly {event, sessionId, url, title, ts}, title capped to 200', (t) => {
+  const file = tmpFile(t);
+  const log = createAbuseLog(file, { now: () => 1_700_000_001_500 });
+  log.nav({ sessionId: 'k3x9f', url: 'https://en.wikipedia.org/wiki/Spam', title: 'Spam - Wikipedia' });
+  log.nav({ sessionId: 'k3x9f', url: 'https://x.example/', title: 'T'.repeat(500) });
+  log.nav({ sessionId: 'k3x9f', url: 'https://y.example/', title: 42 });
+  log.close();
+  const [nav1, nav2, nav3] = lines(file);
+  assert.deepEqual(nav1, { event: 'nav', sessionId: 'k3x9f', url: 'https://en.wikipedia.org/wiki/Spam', title: 'Spam - Wikipedia', ts: 1_700_000_001_500 });
+  assert.equal(nav2.title, 'T'.repeat(200));
+  assert.equal(nav3.title, 42); // a non-string title is passed through as-is, never stringified into a spoofable form
+});
+
+bt('BrowserSession logs a nav line with the page title once BOTH the url and the title are known', async (t) => {
+  const navs = [];
+  const s = new BrowserSession({
+    allowPrivateNetworks: true,
+    pollMs: 0,
+    sessionId: 'sess77',
+    user: 'somevisitor',
+    audit: { request: () => {}, nav: (e) => navs.push(e) },
+  });
+  t.after(() => s.close());
+  await s.start({ W: 320, H: 200 });
+  const r = await s.navigate(`${base()}/first`);
+  assert.equal(r.ok, true, r.error);
+  // a real visitor takes a moment on the page; give the title refresh time to settle so both
+  // navigations are captured (a navigation that overruns the previous title read is deliberately
+  // dropped rather than mis-paired — see #logNav)
+  await new Promise((r) => setTimeout(r, 200));
+  const r2 = await s.navigate(`${base()}/second`);
+  assert.equal(r2.ok, true, r2.error);
+  // the echo server titles every page "Echo"; each navigation gets exactly one nav line, deduped
+  // across the several title refreshes (framenavigated + domcontentloaded + load + navigation end)
+  await new Promise((r) => setTimeout(r, 300));
+  const firsts = navs.filter((e) => e.url.endsWith('/first'));
+  const seconds = navs.filter((e) => e.url.endsWith('/second'));
+  assert.equal(firsts.length, 1, `one nav line for /first, got ${firsts.length}`);
+  assert.equal(seconds.length, 1, `one nav line for /second, got ${seconds.length}`);
+  assert.equal(firsts[0].sessionId, 'sess77');
+  assert.equal(firsts[0].title, 'Echo');
+  assert.ok(!('user' in firsts[0]) || firsts[0].user === undefined, 'the nav line carries no user field');
+});
+
+bt('BrowserSession without an audit logger (ABUSE_LOG off) logs no nav lines and still navigates', async (t) => {
+  const s = new BrowserSession({ allowPrivateNetworks: true, pollMs: 0, sessionId: 'sess77' });
+  t.after(() => s.close());
+  await s.start({ W: 320, H: 200 });
+  const r = await s.navigate(`${base()}/notitle-log`);
+  assert.equal(r.ok, true, r.error); // nothing to observe: the audit writer is null, no crash is the assertion
+});
+
+bt('BrowserSession with an audit writer that has no nav method (older log format) still navigates', async (t) => {
+  const s = new BrowserSession({ allowPrivateNetworks: true, pollMs: 0, sessionId: 'sess77', audit: { request: () => {} } });
+  t.after(() => s.close());
+  await s.start({ W: 320, H: 200 });
+  const r = await s.navigate(`${base()}/no-nav-method`);
+  assert.equal(r.ok, true, r.error);
 });
 
 test('LiveSession logs session start (with the handshake user and token prefix) and end via the abuse log', async () => {

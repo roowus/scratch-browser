@@ -16,7 +16,8 @@ TWO routes, TWO gates:
 
   /private* — the OPERATOR-ONLY visitor analytics page (docs/hosting.md 6d), generated live
               from /var/lib/sb-analytics/abuse.jsonl (the app's audit log: sessions + the
-              URLs visitors browsed) and caddy-access.jsonl (the Caddy access-log collector).
+              URLs visitors browsed + the page titles they saw) and caddy-access.jsonl
+              (the Caddy access-log collector).
               Gated twice: Caddy basic_auth in front of it, and THIS server refuses any
               /private request that did not arrive from Caddy (shared-secret header
               X-SB-Private-Token, set by Caddy's `header_up`; set via SB_PRIVATE_SECRET in
@@ -74,6 +75,11 @@ def fmt_ts(ms):
     return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ms / 1000))
 
 
+def fmt_clock(ms):
+    """Time-of-day only, for the history view (a session's drill-down is one day-ish long)."""
+    return time.strftime("%H:%M:%S", time.localtime((ms or 0) / 1000))
+
+
 def fmt_dur(sec):
     sec = max(0, int(sec))
     if sec < 90:
@@ -115,8 +121,11 @@ def tail_lines(path, nbytes=200_000):
 
 
 def parse_abuse():
-    """sessions: {id -> {...}}; requests: {id -> [(ts, method, url, host)]} (files are read newest-last)."""
-    sessions, requests = {}, {}
+    """sessions: {id -> {...}}; requests: {id -> [(ts, method, url, host)]}; navs: {id -> [(ts, url, title)]}
+    (files are read newest-last, the lists are returned most recent first). navs are the "nav" event
+    lines the app writes when a navigation completes and the page title is known — the browser-history
+    view; sessions logged by an app build before that (or with no title yet) have none."""
+    sessions, requests, navs = {}, {}, {}
     for line in read_abuse_lines():
         try:
             e = json.loads(line)
@@ -137,9 +146,15 @@ def parse_abuse():
             sessions.setdefault(sid, {})
             reqs = requests.setdefault(sid, [])
             reqs.append((e.get("ts"), e.get("method"), e.get("url"), e.get("host")))
+        elif ev == "nav":
+            sessions.setdefault(sid, {})
+            ns = navs.setdefault(sid, [])
+            ns.append((e.get("ts"), e.get("url"), e.get("title")))
     for sid, reqs in requests.items():
         reqs.reverse()  # most recent first
-    return sessions, requests
+    for sid, ns in navs.items():
+        ns.reverse()  # most recent first
+    return sessions, requests, navs
 
 
 CACHE = {"at": 0.0, "data": None}
@@ -168,15 +183,31 @@ def caddy_entries():
 
 PAGE = """<!doctype html>
 <html><head><meta charset="utf-8"><title>sb private analytics</title><style>
-body {{ font: 14px/1.45 system-ui, sans-serif; margin: 2rem; color: #222; max-width: 80rem; }}
-h1 {{ font-size: 1.3rem; }} h2 {{ font-size: 1.05rem; margin-top: 2rem; }}
-table {{ border-collapse: collapse; margin: .5rem 0; }}
-td, th {{ border: 1px solid #ddd; padding: .2rem .55rem; text-align: left; vertical-align: top; }}
-th {{ background: #f4f4f4; }} td.n {{ text-align: right; font-variant-numeric: tabular-nums; }}
-code, .mono {{ font-family: ui-monospace, monospace; font-size: .85rem; }}
-.warn {{ background: #fff3cd; border: 1px solid #e0c36a; padding: .6rem .9rem; max-width: 60rem; }}
+:root {{ --ink:#1c1e21; --mut:#6f7680; --line:#e8e8e4; --paper:#fbfbfa; --accent:#1a5fb4;
+        --warnbg:#fbf5e4; --warnline:#e3cf94; }}
+* {{ box-sizing: border-box; }}
+body {{ font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0 auto;
+        padding: 2.4rem 2rem 4rem; color: var(--ink); max-width: 78rem; background: var(--paper); }}
+h1 {{ font-size: 1.3rem; font-weight: 650; letter-spacing: -0.012em; margin: 0 0 .35rem; }}
+h2 {{ font-size: .95rem; font-weight: 650; margin: 2.4rem 0 .5rem; }}
+table {{ border-collapse: collapse; width: 100%; margin-top: .2rem; }}
+td, th {{ padding: .42rem .9rem .42rem 0; text-align: left; vertical-align: top;
+          border-bottom: 1px solid var(--line); }}
+th {{ font-size: .74rem; font-weight: 600; color: var(--mut); letter-spacing: .02em;
+      border-bottom: 1px solid #d8d8d3; padding-bottom: .35rem; }}
+tbody tr:hover {{ background: #f3f3f0; }}
+td.n, th.n {{ text-align: right; font-variant-numeric: tabular-nums; }}
+td.num {{ text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }}
+code, .mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .82rem; }}
+.warn {{ background: var(--warnbg); border: 1px solid var(--warnline); border-radius: 6px;
+         padding: .55rem .85rem; max-width: 58rem; font-size: .84rem; color: #5c5230; margin-top: 1.1rem; }}
+a {{ color: var(--accent); text-decoration: none; }}
+a:hover {{ text-decoration: underline; text-underline-offset: 2px; }}
 a.u {{ word-break: break-all; }}
-.mut {{ color: #777; }}
+.mut {{ color: var(--mut); }}
+.stat {{ font-variant-numeric: tabular-nums; font-weight: 650; }}
+.s-ok {{ color: #3d7a3d; }} .s-warn {{ color: #a06a1f; }}
+::selection {{ background: #ffe8cc; }}
 </style></head><body>
 <h1>Scratch Browser — private visitor analytics</h1>
 <div class="warn"><b>Operator-only.</b> This page shows what visitors browsed (URLs), their
@@ -188,19 +219,19 @@ URLs there). See docs/hosting.md §6d.</div>
 <h2>Traffic today ({today})</h2>
 <table>
 <tr><th>sessions served</th><th>unique client IPs (caddy)</th><th>top 10 hosts visited</th></tr>
-<tr><td class="n">{sessions_today}</td><td class="n">{unique_ips}</td>
+<tr><td class="stat">{sessions_today}</td><td class="stat">{unique_ips}</td>
 <td>{top_hosts}</td></tr>
 </table>
 
 <h2>Recent sessions (last {n_sessions}, newest first)</h2>
 <table>
-<tr><th>start</th><th>user</th><th>IP (proxy)</th><th>client IP (caddy)</th><th>token</th><th>duration</th><th>requests</th><th></th></tr>
+<tr><th>start</th><th>user</th><th>IP (proxy)</th><th>client IP (caddy)</th><th>token</th><th class="n">duration</th><th class="n">requests</th><th>last page</th><th></th></tr>
 {session_rows}
 </table>
 
 <h2>Recent HTTP requests at Caddy (last {n_caddy})</h2>
 <table>
-<tr><th>time</th><th>remote IP</th><th>method</th><th>path</th><th>status</th><th>user agent</th></tr>
+<tr><th>time</th><th>remote IP</th><th>method</th><th>path</th><th class="n">status</th><th>user agent</th></tr>
 {caddy_rows}
 </table>
 <p class="mut">Collected by sb-caddylog.timer from the Caddy container's stdout access log
@@ -219,12 +250,26 @@ URLs there). See docs/hosting.md §6d.</div>
 
 DRILL = """<!doctype html>
 <html><head><meta charset="utf-8"><title>sb session {sid}</title><style>
-body {{ font: 14px/1.45 system-ui, sans-serif; margin: 2rem; color: #222; max-width: 80rem; }}
-h1 {{ font-size: 1.2rem; }} table {{ border-collapse: collapse; margin: .5rem 0; }}
-td, th {{ border: 1px solid #ddd; padding: .15rem .5rem; text-align: left; }}
-th {{ background: #f4f4f4; }} a.u {{ word-break: break-all; }}
+:root {{ --ink:#1c1e21; --mut:#6f7680; --line:#e8e8e4; --paper:#fbfbfa; --accent:#1a5fb4; }}
+* {{ box-sizing: border-box; }}
+body {{ font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0 auto;
+        padding: 2.4rem 2rem 4rem; color: var(--ink); max-width: 78rem; background: var(--paper); }}
+h1 {{ font-size: 1.3rem; font-weight: 650; letter-spacing: -0.012em; margin: 0 0 1.2rem; }}
+table {{ border-collapse: collapse; width: 100%; margin-top: .2rem; }}
+td, th {{ padding: .42rem .9rem .42rem 0; text-align: left; vertical-align: top;
+          border-bottom: 1px solid var(--line); }}
+th {{ font-size: .74rem; font-weight: 600; color: var(--mut); letter-spacing: .02em;
+      border-bottom: 1px solid #d8d8d3; padding-bottom: .35rem; }}
+tbody tr:hover {{ background: #f3f3f0; }}
+td.n {{ text-align: right; font-variant-numeric: tabular-nums; }}
+code, .mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .82rem; }}
+a {{ color: var(--accent); text-decoration: none; }}
+a:hover {{ text-decoration: underline; text-underline-offset: 2px; }}
+a.u {{ word-break: break-all; }}
+.back {{ font-size: .85rem; margin-bottom: 1rem; }}
+::selection {{ background: #ffe8cc; }}
 </style></head><body>
-<p><a href="/private">&larr; all sessions</a></p>
+<p class="back"><a href="/private">&larr; all sessions</a></p>
 <h1>Session {sid}</h1>
 <table>
 <tr><th>start</th><td>{start}</td></tr>
@@ -233,12 +278,12 @@ th {{ background: #f4f4f4; }} a.u {{ word-break: break-all; }}
 <tr><th>IP (proxy)</th><td>{ip}</td></tr>
 <tr><th>client IP (caddy, via token link)</th><td>{client_ips}</td></tr>
 <tr><th>token (first 6)</th><td class="mono">{token}</td></tr>
-<tr><th>requests sent out</th><td class="n">{count}</td></tr>
+<tr><th class="n">requests sent out</th><td class="n">{count}</td></tr>
 </table>
-<h2 style="font-size:1.05rem">URLs visited (most recent first{cap_note})</h2>
+<h2>{history_heading}{cap_note}</h2>
 <table>
-<tr><th>time</th><th>method</th><th>URL</th></tr>
-{url_rows}
+{history_head}
+{history_rows}
 </table>
 </body></html>"""
 
@@ -262,19 +307,41 @@ def client_ips_for(token, start_ms, end_ms, caddy):
     return ", ".join(seen) if seen else "—"
 
 
+def trunc(s, n=40):
+    s = str(s or "")
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
 def render_private(session_id=None):
-    sessions, requests = abuse_data()
+    sessions, requests, navs = abuse_data()
     caddy = caddy_entries()
     if session_id is not None:
         s = sessions.get(session_id, {})
-        reqs = requests.get(session_id, [])[:MAX_URLS_PER_SESSION]
         start, end = s.get("ts"), s.get("end")
-        rows = []
-        for ts, method, url, host in reqs:
-            rows.append(f"<tr><td class='mono'>{esc(fmt_ts(ts) if ts else '?')}</td>"
-                        f"<td>{esc(method or '')}</td>"
-                        f"<td><a class='u'>{esc(mask_play(url or ''))}</a></td></tr>")
-        cap_note = "" if len(reqs) < MAX_URLS_PER_SESSION else f" (capped at {MAX_URLS_PER_SESSION})"
+        # Browser-history view: the app's "nav" lines (time, page title, URL). Sessions logged by an
+        # older app build (or with no title captured yet) fall back to the raw request lines.
+        history = navs.get(session_id, [])[:MAX_URLS_PER_SESSION]
+        if history:
+            heading = "History (most recent first)"
+            head = "<tr><th>time</th><th>page</th></tr>"
+            rows = []
+            for ts, url, title in history:
+                rows.append(f"<tr><td class='mono'>{esc(fmt_clock(ts))}</td>"
+                            f"<td><b>{esc(title or '(untitled)')}</b><br>"
+                            f"<span class='mono u'>{esc(mask_play(url or ''))}</span></td></tr>")
+            empty = "<tr><td colspan=2>none</td></tr>"
+        else:
+            heading = "URLs visited (most recent first)"
+            head = "<tr><th>time</th><th>method</th><th>URL</th></tr>"
+            reqs = requests.get(session_id, [])[:MAX_URLS_PER_SESSION]
+            rows = []
+            for ts, method, url, host in reqs:
+                rows.append(f"<tr><td class='mono'>{esc(fmt_ts(ts) if ts else '?')}</td>"
+                            f"<td>{esc(method or '')}</td>"
+                            f"<td><a class='u'>{esc(mask_play(url or ''))}</a></td></tr>")
+            empty = "<tr><td colspan=3>none</td></tr>"
+        cap_note = "" if len(history if history else requests.get(session_id, [])) < MAX_URLS_PER_SESSION \
+            else f" (capped at {MAX_URLS_PER_SESSION})"
         return DRILL.format(
             sid=esc(session_id), start=esc(fmt_ts(start) if start else "?"),
             end=esc(fmt_ts(end) + f" ({fmt_dur((end or time.time() * 1000) - (start or time.time() * 1000))})"
@@ -282,7 +349,8 @@ def render_private(session_id=None):
             user=esc(s.get("user") or "—"), ip=esc(s.get("ip") or "—"),
             client_ips=esc(client_ips_for(s.get("token"), start, end, caddy)),
             token=esc(s.get("token") or "—"), count=len(requests.get(session_id, [])),
-            cap_note=cap_note, url_rows="\n".join(rows) or "<tr><td colspan=3>none</td></tr>")
+            cap_note=cap_note, history_heading=heading, history_head=head,
+            history_rows="\n".join(rows) or empty)
 
     now_ms = time.time() * 1000
     today = time.strftime("%Y-%m-%d")
@@ -294,6 +362,9 @@ def render_private(session_id=None):
     for sid, s in recent:
         start, end = s.get("ts"), s.get("end")
         dur = fmt_dur(((end or now_ms) - start) / 1000) + ("" if end else " (running)")
+        last_navs = navs.get(sid, [])
+        # newest nav is first (reversed); an untitled page falls back to its url
+        last_page = trunc((last_navs[0][2] or last_navs[0][1]) if last_navs else "", 40)
         rows.append(
             f"<tr><td class='mono'>{esc(fmt_ts(start))}</td><td>{esc(s.get('user') or '—')}</td>"
             f"<td class='mono'>{esc(s.get('ip') or '—')}</td>"
@@ -301,6 +372,7 @@ def render_private(session_id=None):
             f"<td class='mono'>{esc(s.get('token') or '—')}</td>"
             f"<td class='n'>{esc(dur)}</td>"
             f"<td class='n'>{len(requests.get(sid, []))}</td>"
+            f"<td class='mut'>{esc(last_page)}</td>"
             f"<td><a href='/private/session/{esc(sid)}'>URLs</a></td></tr>")
 
     today_sessions = sum(1 for _, s in sessions.items() if (s.get("ts") or 0) >= day_start)
@@ -317,16 +389,18 @@ def render_private(session_id=None):
     crows = []
     for e in caddy[:MAX_CADDY_LINES]:
         ua = e.get("user_agent") or ""
+        status = int(e.get("status") or 0)
+        scls = "s-ok" if 200 <= status < 300 else ("s-warn" if status >= 400 else "")
         crows.append(f"<tr><td class='mono'>{esc(time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(e.get('ts') or 0)))}</td>"
                      f"<td class='mono'>{esc(e.get('remote_ip') or '?')}</td><td>{esc(e.get('method') or '')}</td>"
                      f"<td class='mono'><a class='u'>{esc(mask_play(e.get('path') or ''))}</a></td>"
-                     f"<td class='n'>{esc(e.get('status') or '')}</td>"
+                     f"<td class='n {scls}'>{esc(e.get('status') or '')}</td>"
                      f"<td class='mono'>{esc(ua[:80])}</td></tr>")
 
     return PAGE.format(
         analytics_dir=esc(ANALYTICS), today=today, sessions_today=today_sessions,
         unique_ips=len(today_ips), top_hosts=top_html, n_sessions=len(recent),
-        session_rows="\n".join(rows) or "<tr><td colspan=8>no sessions logged yet</td></tr>",
+        session_rows="\n".join(rows) or "<tr><td colspan=9>no sessions logged yet</td></tr>",
         n_caddy=min(len(caddy), MAX_CADDY_LINES),
         caddy_rows="\n".join(crows) or "<tr><td colspan=6>none</td></tr>")
 
