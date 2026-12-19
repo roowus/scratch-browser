@@ -98,12 +98,22 @@ def main():
         if not blob:
             continue
         try:
-            entry = json.loads(blob)
+            envelope = json.loads(blob)
         except Exception:
             continue                      # partial trailing line: picked up next run
+        # docker's json-file envelope wraps the caddy line as a STRING in `log` (two-stage
+        # parse, same as sb-analytics.py); a bare caddy JSON line also works.
+        entry = envelope.get("log") if isinstance(envelope, dict) else None
+        if isinstance(entry, str):
+            try:
+                entry = json.loads(entry)
+            except Exception:
+                continue
+        if not isinstance(entry, dict):
+            continue
         # access-log lines are logger "http.log.access.*", msg "handled request"; skip caddy's
         # own admin/startup chatter by requiring the request object.
-        req = (entry.get("request") or {}) if isinstance(entry, dict) else {}
+        req = entry.get("request") or {}
         if req.get("host") != SITE_HOST:
             continue
         headers = req.get("headers") or {}
