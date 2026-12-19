@@ -229,9 +229,11 @@ grow it.
     read in the monitor; TurboWarp links to an unexpected domain are visibly different, and the
     mirror link only ever leads to the operator's own host. This is the same trust level as the
     Scratch comment section — do not claim this bridge to be more than that.
-- **The bridge account.** Any Scratcher account can write the project's cloud variables; using the
-  PROJECT OWNER's account keeps the writes looking official. The account must be a Scratcher (not
-  a "New Scratcher") and signed in — a wrong or anonymous session gets the WS closed.
+- **The bridge account.** Writes to this project's cloud variables are accepted ONLY from the
+  PROJECT OWNER's account (`-Myths-`) — verified live 2026-12 both directions: `-Myths-` writes
+  propagate, while writes from OTHER valid Scratcher sessions (`-Centroid-`, `BigBoyStudios798`)
+  are silently ignored (socket open, handshake fine, write swallowed: not broadcast, not stored).
+  The account must also be signed in — a wrong or anonymous session gets the WS closed (1000).
 - **Secrets.** `BRIDGE_SECRET` gates `/bridge/mint` (the server answers 404 without it); the
   Scratch session cookie never leaves the VPS.
 
@@ -253,6 +255,15 @@ What scratch-gui's CloudProvider does, and what the bridge reproduces (server/sr
   another feasibility finding); names must start with `☁ `; a variable that does not exist in the
   sb3 is accepted and pushed anyway (that is how `cq`/`cr` worked BEFORE the new project upload —
   the bridge could be deployed first).
+- **Do NOT trust the public `/logs` endpoint as ground truth** (`clouddata.scratch.mit.edu/logs?
+  projectid=...`): it has been observed FROZEN for this project — it stopped appending for ~6 hours
+  on 2026-12-19 while writes still propagated socket-to-socket (cross-socket echo: A writes,
+  B receives the push ~40 ms later). Every "the write was dropped because it is absent from the
+  log" conclusion drawn during that window was wrong. To verify a write, use a SECOND clouddata
+  connection (same Origin + session cookie, it never writes) and wait for the value's echo push.
+  That is exactly what the bridge's built-in monitor + watchdog do (server/src/scratch-bridge.js:
+  a scratch-channel cr write with no echo within `BRIDGE_ECHO_TIMEOUT_MS`, default 10 s, warns
+  loudly once).
 - Rate limits: keep ≥ ~1.1 s between two writes on the same variable ON SCRATCH (the bridge paces
   per channel to stay well clear); on TURBOWARP's default cloud 0.6 s on one variable is verified
   safe (every write delivered, in order; ~200 ms reorders, 50 ms loses writes — the bridge uses

@@ -54,6 +54,9 @@
 //   BRIDGE_TW_WRITE_INTERVAL_MS  the same for the TURBOWARP channel (default 600; verified live
 //                              2026-12 against clouddata.turbowarp.org: every write delivered in
 //                              order at 0.6 s spacing; ~200 ms reorders, 50 ms loses writes)
+//   BRIDGE_ECHO_TIMEOUT_MS     how long a scratch-cloud cr write may wait for its echo on the
+//                              monitor connection before the dropped-write WARNING fires (default
+//                              10_000; the echo itself was measured ~40 ms live)
 //   CLOUD_DATA_URL             Scratch wss endpoint (default wss://clouddata.scratch.mit.edu)
 //   TW_CLOUD_URL               TurboWarp wss endpoint (default wss://clouddata.turbowarp.org);
 //                              set to "" to listen on the Scratch channel only
@@ -258,7 +261,7 @@ export async function resolveScratchSession({ session, username, password, fetch
  * alive with WebSocket pings, which `ws` answers automatically — verified live 2026-12).
  */
 export function createCloudClient({
-  cookie, user, projectId, cqVar = CQ_VAR_DEFAULT, onClaimRequest, onLog = log2,
+  cookie, user, projectId, cqVar = CQ_VAR_DEFAULT, onClaimRequest, onSet, onLog = log2,
   connectUrl = CLOUD_DATA_URL, WebSocketImpl = WebSocket,
   origin = SCRATCH_ORIGIN, userAgent = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126 Safari/537.36 scratch-browser-bridge',
   connectGraceMs = 0, handshakeIntervalMs = 5_000,
@@ -306,20 +309,25 @@ export function createCloudClient({
           onLog('clouddata: unparseable frame', line.slice(0, 80));
           continue;
         }
-        if (msg?.method === 'set' && msg.name === cqVar && typeof msg.value === 'string') {
-          if (connectGraceMs > 0 && Date.now() - openedAt < connectGraceMs) {
-            // TurboWarp replays the STORED variable values right after the handshake: a stale claim
-            // request, not a live one. The project re-writes its claim every ~3 s, so ignoring this
-            // burst loses nothing — and keeps a bridge restart from re-minting an old claim.
-            ignoredStored++;
-            onLog(`clouddata: ignoring stored cq value(s) during the connect grace (${ignoredStored})`);
-            continue;
-          }
-          try {
-            const claim = parseClaimRequest(msg.value);
-            if (claim) onClaimRequest(claim.nonce);
-          } catch (e) {
-            onLog('claim handling error:', e?.message ?? e);
+        if (msg?.method === 'set' && typeof msg.value === 'string') {
+          // Every set push goes to onSet first (the echo monitor uses it to verify our own writes);
+          // claim handling stays opt-in so a listen-only monitor connection never mints.
+          try { onSet?.(msg.name, msg.value); } catch (e) { onLog('onSet error:', e?.message ?? e); }
+          if (msg.name === cqVar && typeof onClaimRequest === 'function') {
+            if (connectGraceMs > 0 && Date.now() - openedAt < connectGraceMs) {
+              // TurboWarp replays the STORED variable values right after the handshake: a stale claim
+              // request, not a live one. The project re-writes its claim every ~3 s, so ignoring this
+              // burst loses nothing — and keeps a bridge restart from re-minting an old claim.
+              ignoredStored++;
+              onLog(`clouddata: ignoring stored cq value(s) during the connect grace (${ignoredStored})`);
+              continue;
+            }
+            try {
+              const claim = parseClaimRequest(msg.value);
+              if (claim) onClaimRequest(claim.nonce);
+            } catch (e) {
+              onLog('claim handling error:', e?.message ?? e);
+            }
           }
         }
       }
@@ -515,21 +523,26 @@ export async function startBridge(config = {}) {
   ];
   const clients = [];
   const queues = new Map(); // channel name -> write queue
-  // Dropped-write watchdog (Scratch channel only): Scratch's clouddata SILENTLY DROPS writes from a
-  // socket when another connection of the SAME ACCOUNT holds the project's write slot — observed
-  // live 2026-12: with the project open in the operator's own browser tabs (same account), every
-  // write this bridge sends is accepted on the socket but never broadcast nor stored (absent from
-  // clouddata.scratch.mit.edu/logs, never pushed to any client), so visitors never see an answer.
-  // The public /logs endpoint is the ground truth: check our newest scratch-channel cr write against
-  // it and warn loudly once per occurrence. Regular visitors (any OTHER account) are unaffected.
-  let pendingScratchCheck = null; // { value, at } of the newest unanswered scratch cr write
+  // Echo-based dropped-write verification (Scratch channel only). Two live findings, 2026-12:
+  //   1. Scratch's clouddata SILENTLY DROPS writes: the socket stays open and the write is accepted,
+  //      but it is never broadcast to any client nor stored - so no visitor can see the answer.
+  //   2. The public /logs endpoint (clouddata.scratch.mit.edu/logs) has been observed FROZEN for a
+  //      project: it stopped appending for hours while writes still propagated socket-to-socket.
+  //      Finding 2 made every log-based "did it land?" check (including the previous watchdog)
+  //      useless: a frozen log reports "dropped" for writes visitors DID receive.
+  // So the ground truth is now an ECHO: the bridge holds a SECOND scratch-clouddata connection (the
+  // monitor: same winning headers, it never writes) and verifies each scratch-channel cr write by
+  // waiting for that exact value to be PUSHED back to the monitor socket (other connections' writes
+  // are broadcast to it; measured ~40 ms live). A write with no echo within BRIDGE_ECHO_TIMEOUT_MS
+  // is warned about loudly, once.
+  const pendingEchoes = new Map(); // scratch-channel cr value -> { at } of writes awaiting their echo
   for (const channel of channels) {
     let client; // captured by the queue's write closure below
     const queue = createWriteQueue({
       minIntervalMs: channel.writeIntervalMs ?? writeIntervalMs,
       write: ([name, value]) => new Promise((resolve) => {
         client.send({ method: 'set', name, value });
-        if (channel.name === CHANNEL_SCRATCH && name === crVar) pendingScratchCheck = { value, at: Date.now() };
+        if (channel.name === CHANNEL_SCRATCH && name === crVar) pendingEchoes.set(value, { at: Date.now() });
         log2(`[${channel.name}] wrote ${name} = ${value.slice(0, 60)}${value.length > 60 ? `... (${value.length} chars)` : ''}`);
         setTimeout(resolve, 50); // the next queued write re-evaluates the pacing clock
       }),
@@ -546,21 +559,37 @@ export async function startBridge(config = {}) {
     });
     queues.set(channel.name, queue);
     clients.push(client);
+    if (channel.name === CHANNEL_SCRATCH) {
+      // The monitor connection for the echo check: identical login/headers (a second connection of
+      // the SAME account is fine - verified live: A writes, B receives the push ~40 ms later), but
+      // it NEVER writes and never reacts to claims (onClaimRequest deliberately omitted).
+      const monitor = createCloudClient({
+        user, projectId, cqVar,
+        cookie: channel.cookie,
+        connectUrl: channel.connectUrl,
+        origin: channel.origin,
+        userAgent: channel.userAgent,
+        connectGraceMs: channel.connectGraceMs,
+        handshakeIntervalMs: channel.handshakeIntervalMs ?? 5_000,
+        onSet: (name, value) => {
+          if (name === crVar && pendingEchoes.has(value)) {
+            pendingEchoes.delete(value); // echoed: the write reached the cloud and was broadcast
+          }
+        },
+      });
+      clients.push(monitor); // opened together with the other clients below
+    }
   }
 
-  const watchdog = setInterval(async () => {
-    // A 10 s tick: the visitors' ~30 s claim-regeneration cycle can phase-lock a 30 s tick to the
-    // answers (every tick would see a < 15 s old write and never check), a 10 s tick cannot.
-    if (!pendingScratchCheck || Date.now() - pendingScratchCheck.at < 12_000) return; // let pacing finish
-    const { value } = pendingScratchCheck;
-    pendingScratchCheck = null; // warn at most once per answer
-    try {
-      const res = await fetch(`https://clouddata.scratch.mit.edu/logs?projectid=${projectId}&limit=20&offset=0`);
-      if (!res.ok) return; // log endpoint unavailable: stay quiet rather than cry wolf
-      const events = await res.json();
-      if (Array.isArray(events) && events.some((e) => e.name === crVar && e.value === value)) return; // it landed
-      log2(`WARNING: Scratch did NOT accept our last ${crVar} write (absent from the project's cloud log, so NO visitor can see the answer). While the project is open in a browser signed in as the SAME account (${user}), Scratch gives the write slot to that player and silently drops our writes. Test with the project closed, logged out, or under a different account - normal visitors are unaffected.`);
-    } catch { /* transient network error: stay quiet */ }
+  const echoTimeoutMs = Number(env.BRIDGE_ECHO_TIMEOUT_MS ?? 10_000) || 10_000;
+  const watchdog = setInterval(() => {
+    // A 10 s tick; each scratch cr write must echo within BRIDGE_ECHO_TIMEOUT_MS or we warn once.
+    const now = Date.now();
+    let expired = 0; let sample = null;
+    for (const [value, rec] of pendingEchoes) {
+      if (now - rec.at >= echoTimeoutMs) { expired++; sample ??= value; pendingEchoes.delete(value); }
+    }
+    if (expired > 0) log2(`WARNING: Scratch did NOT echo ${expired} of our ${crVar} write(s) back on the monitor connection within ${Math.round(echoTimeoutMs / 1000)} s (example ${String(sample).slice(0, 24)}...) - NO visitor can see that answer. (Ground truth is the monitor echo, not the /logs endpoint: that log has been observed FROZEN for this project while writes still propagated.)`);
   }, 10_000);
   watchdog.unref?.();
 
