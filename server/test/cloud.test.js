@@ -120,6 +120,17 @@ test('each connection has independent state', async () => {
   await server.close();
 });
 
+test('a connection records the remote IP from the upgrade request socket (abuse.js audit log)', async () => {
+  const { server, conns, url } = await setup();
+  const ws = new WebSocket(url);
+  await once(ws, 'open');
+  ws.send(hello);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(conns[0].remoteIp, '127.0.0.1');
+  ws.close();
+  await server.close();
+});
+
 test('a failing onConnection closes only that socket, not the process', async () => {
   const server = await startCloudServer({
     port: 0,

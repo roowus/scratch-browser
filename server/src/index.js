@@ -31,6 +31,8 @@
 //        ABUSE_LOG (OPT-IN path of a JSONL abuse-forensics log: one line per page request {sessionId, user,
 //        host, method, url} plus session start/end. OFF by default: it records where EVERY visitor browsed, one
 //        shared file -- read the privacy trade-off in server/src/abuse.js and docs/hosting.md before enabling),
+//        ABUSE_LOG_MAX_BYTES (default 25 MB, the built-in rotation to <path>.1; 0 = never rotate here, an
+//        external logrotate/copytruncate owns the file),
 //        PUBLIC_URL (optional; with CLAIMS=1 the scheme+host for the personal links the `c` event mints from inside
 //        a connected project, e.g. https://browser.example.com -- default: the connection's Host header),
 //        BRIDGE_SECRET (optional; with CLAIMS=1, POST /bridge/mint with the same secret lets the Scratch-cloud
@@ -47,7 +49,7 @@
 // tools/package/package.mjs. For a hosted deployment put this behind a TLS proxy (wss://) and add an egress firewall.
 
 import { fileURLToPath } from 'node:url';
-import { abuseContact, createAbuseLog, viaValue } from './abuse.js';
+import { abuseContact, ABUSE_LOG_MAX_BYTES, createAbuseLog, viaValue } from './abuse.js';
 import { startCloudServer } from './cloud.js';
 import { admitConnection, claimFromProject, createClaimHandler, createClaimStore } from './claim.js';
 import { LiveSession } from './live.js';
@@ -77,7 +79,13 @@ const audioEnabled = process.env.AUDIO === '1';
 // Abuse attribution (docs/hosting.md "Abuse attribution and response"). Egress marking (Via +
 // X-Scratch-Browser-Session) is always on; the JSONL forensics log only when ABUSE_LOG names a path.
 const abuseLogPath = process.env.ABUSE_LOG || null;
-const abuse = abuseLogPath ? createAbuseLog(abuseLogPath) : null;
+// ABUSE_LOG_MAX_BYTES: override the built-in 25 MB rotation (0 = never rotate here — a deployment
+// that hands the file to logrotate/copytruncate instead, so the two rotators never fight).
+// Empty/unset/invalid = the built-in 25 MB.
+const abuseLogRaw = (process.env.ABUSE_LOG_MAX_BYTES ?? '').trim();
+const abuseLogMaxBytes =
+  abuseLogRaw === '' || !Number.isFinite(Number(abuseLogRaw)) ? ABUSE_LOG_MAX_BYTES : Math.max(0, Number(abuseLogRaw));
+const abuse = abuseLogPath ? createAbuseLog(abuseLogPath, { maxBytes: abuseLogMaxBytes }) : null;
 
 // The claim-a-slot gate (docs/claiming.md): OFF by default (local/SSH use, no tokens needed).
 // CLAIMS=1 turns the server into the public website: /claim hands out personal /play/<token>

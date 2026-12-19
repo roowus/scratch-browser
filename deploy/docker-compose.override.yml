@@ -1,0 +1,22 @@
+# VPS posture (reconstructed 2026-12-18; was lost in an rsync): the token gate is the auth
+# (docs/claiming.md "Public"): CLAIMS=1 turns on /claim + /play tokens + /bridge/mint, and the
+# app is published on 127.0.0.1:9090 -> 9080. `tailscale serve` fronts that with TLS
+# (https://rewvis.tail208cbf.ts.net -> http://127.0.0.1:9090). Caddy intentionally not started
+# (see .env); the roow.us claim hosts are not terminated here.
+#
+# 2026-12-19: visitor analytics on (docs/hosting.md 6b/6d). ABUSE_LOG in .env points the app's
+# audit log at /var/lib/sb-analytics/abuse.jsonl (bind-mounted, uid 1000 owns the dir);
+# ABUSE_LOG_MAX_BYTES=0 hands rotation to the host logrotate (deploy/monitoring/vps/
+# logrotate-sb-analytics), so the app never rotates internally.
+services:
+  app:
+    ports:
+      - "9090:9080"
+    volumes:
+      - /var/lib/sb-analytics:/var/lib/sb-analytics
+    environment:
+      CLAIMS: "1"
+      ABUSE_LOG: "${ABUSE_LOG:-}"
+      # "0" = the app never rotates internally: the host logrotate (logrotate-sb-analytics)
+      # copytruncates daily/25 MB, keep 4. Keep this "0" while that logrotate entry is installed.
+      ABUSE_LOG_MAX_BYTES: "${ABUSE_LOG_MAX_BYTES:-0}"

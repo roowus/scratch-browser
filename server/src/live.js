@@ -134,10 +134,11 @@ export class LiveSession {
     conn.on('ready', () => {
       // The handshake carried the visitor's SELF-REPORTED TurboWarp username (cloud.js keeps it on
       // conn.user): the one identity the abuse log can name. Log the session start now, when the
-      // connection is admitted and the visitor is identified.
+      // connection is admitted and the visitor is identified. remoteIp is the ws connection's socket
+      // address (cloud.js), the one client-supplied-looking field that cannot be spoofed.
       if (this.abuse) {
         this.sessionLogged = true;
-        this.abuse.sessionStart({ sessionId: this.sessionId, user: conn.user, token: this.token });
+        this.abuse.sessionStart({ sessionId: this.sessionId, user: conn.user, token: this.token, ip: conn.remoteIp });
       }
       conn.send([['☁ f0', '0'], ['☁ seq', '0'], ['☁ ev', ''], ['☁ evk', ''], ['☁ st', 'waiting for the project...']]);
     });
@@ -432,11 +433,13 @@ export class LiveSession {
     if (!this.session) {
       this.base ??= { W, H };
       // The browser session carries this connection's identity for egress marking (Via +
-      // X-Scratch-Browser-Session, docs/hosting.md) and the opt-in per-request abuse audit.
+      // X-Scratch-Browser-Session, docs/hosting.md) and the opt-in per-request abuse audit
+      // (user + ip reach the log lines).
       this.session = this.makeSession({
         ...this.sessionOptions,
         sessionId: this.sessionId ?? '',
         user: this.conn?.user ?? '',
+        ip: this.conn?.remoteIp ?? null,
         audit: this.abuse,
       });
       this.session.on('dirty', () => {

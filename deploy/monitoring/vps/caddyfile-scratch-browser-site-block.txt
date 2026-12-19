@@ -1,20 +1,53 @@
 # The scratch-browser site block as it lives in the PUBLIC Caddy's Caddyfile
 # (deploy-caddy-1, project dir /home/ubuntu/projects/doubletake-cloud-existing/deploy/
 # on the VPS — that file is shared with the doubletake sites, do not copy this whole
-# file over it). Applied 2026-12-19 with a graceful `caddy reload`; backup kept next
-# to it as Caddyfile.bak-sb-status-<ts>.
+# file over it). Originally applied 2026-12-19 with a graceful `caddy reload`; backup
+# kept next to it as Caddyfile.bak-sb-<what>-<ts>.
 #
 # /status is served by the host-level sb-dashboard-server (python, port 9098 on
 # 127.0.0.1 + the docker bridge gateway 172.18.0.1). Containers reach host sockets
 # through the bridge gateway; the host firewall has one additive rule for it:
 #   -A INPUT -s 172.16.0.0/12 -p tcp -m tcp --dport 9098 -j ACCEPT
 # (live via iptables -I, persisted in /etc/iptables/rules.v4).
+#
+# 2026-12-19 (visitor analytics, docs/hosting.md 6d): three additions, all applied with a
+# graceful reload (no downtime):
+#   1. `log` — access logs for THIS site only, as JSON on the caddy container's stdout
+#      (a file output would need a new container mount = recreating deploy-caddy-1 =
+#      downtime for the doubletake sites; forbidden). Collected from the container's
+#      json-file log by sb-caddylog.py (deploy/monitoring/vps) into
+#      /var/lib/sb-analytics/caddy-access.jsonl.
+#   2. `/private*` — the OPERATOR-ONLY visitor analytics page (sessions, IPs, URLs),
+#      served by the same host server on 9098. Gate is twofold: `basic_auth` (user
+#      lewis; the bcrypt hash lives only in the real Caddyfile on the VPS — generate
+#      with `docker run --rm caddy:2-alpine caddy hash-password --plaintext '...'`,
+#      never commit the hash or the password), and a shared-secret header the server
+#      on 9098 requires (X-SB-Private-Token, set by header_up below; the 9098 service
+#      gets the same value from /home/ubuntu/sb-dashboard/private.env, chmod 600).
+#      Requests that bypass Caddy (direct to 9098 from any other bridge or the host)
+#      get a 404 — the route does not confirm its existence.
+#   3. Nothing else changed: the public /status* handle stays first and unauthenticated,
+#      and must NEVER gain visitor data (docs/hosting.md 6d).
 
 scratch-browser.roow.us {
+	log {
+		output stdout
+		format json
+	}
 	# /status*: ops dashboard, served by the host-level sb-dashboard-server (9098).
 	# Containers reach host sockets via the docker bridge gateway 172.18.0.1.
 	handle /status* {
 		reverse_proxy 172.18.0.1:9098
+	}
+	# /private*: operator-only visitor analytics (docs/hosting.md 6d). basic_auth is the
+	# gate; header_up stamps the shared secret the 9098 server requires on top of it.
+	handle /private* {
+		basic_auth {
+			lewis <bcrypt hash — generate, never commit>
+		}
+		reverse_proxy 172.18.0.1:9098 {
+			header_up X-SB-Private-Token <random hex secret, same as SB_PRIVATE_SECRET>
+		}
 	}
 	handle {
 		reverse_proxy 10.0.0.88:9090

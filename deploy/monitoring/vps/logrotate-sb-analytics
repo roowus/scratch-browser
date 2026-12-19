@@ -1,0 +1,20 @@
+# Installed as /etc/logrotate.d/sb-analytics on the VPS.
+# abuse.jsonl is written by the app container (uid 1000 = ubuntu) with
+# ABUSE_LOG_MAX_BYTES=0 (no internal rotation): logrotate is the ONLY rotator.
+# caddy-access.jsonl is appended by sb-caddylog.py (root) and read by the
+# sb-dashboard-server (ubuntu) — copytruncate keeps both fds valid.
+# PRIVACY: browsing history — keep only a few generations, prune >30 days
+# (docs/hosting.md 6d).
+/var/lib/sb-analytics/abuse.jsonl
+/var/lib/sb-analytics/caddy-access.jsonl
+{
+    daily
+    maxsize 25M
+    rotate 4
+    copytruncate
+    compress
+    delaycompress
+    missingok
+    notifempty
+    su ubuntu ubuntu
+}

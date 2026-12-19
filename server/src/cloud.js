@@ -44,6 +44,10 @@ export class CloudConnection extends EventEmitter {
     this.pingTimeoutMs = pingTimeoutMs;
     this.ws = ws;
     this.request = request;
+    // The visitor's IP address, from the upgrade request's socket (abuse.js audit log). Proxy-agnostic
+    // on purpose: behind a TLS proxy this is the proxy's address unless the operator also reads a
+    // forwarded header — the raw socket address is the one that cannot be spoofed by the client.
+    this.remoteIp = request?.socket?.remoteAddress ?? null;
     this.ready = false;
     this.projectId = null;
     this.user = null;

@@ -553,6 +553,7 @@ const MUTATION_COUNTER_SCRIPT = `(() => {
  *                     to <contact>) and X-Scratch-Browser-Session: <sessionId> (abuse.js, docs/hosting.md)
  *  abuseContact       the contact named in the Via header (default: env ABUSE_CONTACT, or "the operator of this service")
  *  user               the visitor's self-reported TurboWarp username (handshake), used by the audit log only
+ *  ip                 the visitor's IP (the ws connection's socket address, cloud.js remoteIp), for the audit log only
  *  audit              OPT-IN abuse audit log writer (abuse.js createAbuseLog, env ABUSE_LOG): one line per page request that
  *                     passed policy. null (the default) = nothing is logged.
  *  captureFormat      'png' (default) or 'jpeg': the wire format of BOTH the screencast (Page.startScreencast) and the
@@ -824,6 +825,7 @@ export class BrowserSession extends EventEmitter {
             method: route.request().method(),
             url,
             via: this.#mark !== null,
+            ip: this.#opts.ip,
           });
         } catch {
           /* logging must never break the request */

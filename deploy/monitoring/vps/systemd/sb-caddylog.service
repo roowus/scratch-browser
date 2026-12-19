@@ -1,0 +1,6 @@
+[Unit]
+Description=Scratch Browser caddy access-log collector (parse caddy stdout log deltas into caddy-access.jsonl)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/sb-caddylog.py

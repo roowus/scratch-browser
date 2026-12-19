@@ -146,6 +146,25 @@ bt('BrowserSession without a sessionId adds no marking headers', async (t) => {
   assert.equal(hit.headers['x-scratch-browser-session'], undefined);
 });
 
+bt('BrowserSession passes user + ip to the audit request lines', async (t) => {
+  const seen = [];
+  const s = new BrowserSession({
+    allowPrivateNetworks: true,
+    pollMs: 0,
+    sessionId: 'sess77',
+    user: 'somevisitor',
+    ip: '::ffff:203.0.113.7',
+    audit: { request: (e) => seen.push(e) },
+  });
+  t.after(() => s.close());
+  await s.start({ W: 320, H: 200 });
+  const r = await s.navigate(`${base()}/audit`);
+  assert.equal(r.ok, true, r.error);
+  assert.ok(seen.length > 0, 'the navigation produced audit lines');
+  assert.ok(seen.every((e) => e.user === 'somevisitor'));
+  assert.ok(seen.every((e) => e.ip === '::ffff:203.0.113.7'), 'the ip travels through to the log line (abuse.js normalises it)');
+});
+
 // ---- the audit log (ABUSE_LOG) -----------------------------------------------------------------------
 
 function tmpFile(t) {
@@ -160,17 +179,30 @@ const lines = (file) => fs.readFileSync(file, 'utf8').trim().split('\n').map((l)
 test('createAbuseLog: session start, request and session end lines carry exactly the agreed fields', (t) => {
   const file = tmpFile(t);
   const log = createAbuseLog(file, { now: () => 1_700_000_000_000 });
-  log.sessionStart({ sessionId: 'k3x9f', user: 'visitor', token: 'AbCdEf0123456789' });
-  log.request({ sessionId: 'k3x9f', user: 'visitor', host: 'victim.example', method: 'GET', url: 'https://victim.example/spam?form=1', via: true });
-  log.request({ sessionId: 'zz', user: null, host: 'ok.example', method: 'POST', url: 'http://ok.example/x', via: false });
+  log.sessionStart({ sessionId: 'k3x9f', user: 'visitor', token: 'AbCdEf0123456789', ip: '203.0.113.7' });
+  log.request({ sessionId: 'k3x9f', user: 'visitor', host: 'victim.example', method: 'GET', url: 'https://victim.example/spam?form=1', via: true, ip: '203.0.113.7' });
+  log.request({ sessionId: 'zz', user: null, host: 'ok.example', method: 'POST', url: 'http://ok.example/x', via: false, ip: '::ffff:198.51.100.9' });
   log.sessionEnd({ sessionId: 'k3x9f', user: 'visitor' });
   log.close();
   const [start, req1, req2, end] = lines(file);
-  assert.deepEqual(start, { event: 'session', sessionId: 'k3x9f', user: 'visitor', token: 'AbCdEf', ts: 1_700_000_000_000 });
-  assert.deepEqual(req1, { event: 'request', sessionId: 'k3x9f', user: 'visitor', host: 'victim.example', method: 'GET', url: 'https://victim.example/spam?form=1', via: true, ts: 1_700_000_000_000 });
+  assert.deepEqual(start, { event: 'session', sessionId: 'k3x9f', user: 'visitor', token: 'AbCdEf', ip: '203.0.113.7', ts: 1_700_000_000_000 });
+  assert.deepEqual(req1, { event: 'request', sessionId: 'k3x9f', user: 'visitor', host: 'victim.example', method: 'GET', url: 'https://victim.example/spam?form=1', via: true, ip: '203.0.113.7', ts: 1_700_000_000_000 });
   assert.equal(req2.token, undefined);
   assert.equal(req2.user, null);
+  // IPv4-mapped IPv6 (dual-stack listener) is collapsed to the plain IPv4
+  assert.equal(req2.ip, '198.51.100.9');
   assert.deepEqual(end, { event: 'session_end', sessionId: 'k3x9f', user: 'visitor', ts: 1_700_000_000_000 });
+});
+
+test('createAbuseLog: a missing or non-string ip is logged as null', (t) => {
+  const file = tmpFile(t);
+  const log = createAbuseLog(file, { now: () => 2 });
+  log.sessionStart({ sessionId: 's', user: 'u', token: null, ip: undefined });
+  log.sessionStart({ sessionId: 's2', user: 'u', token: null, ip: { spoof: true } });
+  log.close();
+  const [a, b] = lines(file);
+  assert.equal(a.ip, null);
+  assert.equal(b.ip, null);
 });
 
 test('createAbuseLog: a hostile handshake username is capped, never parsed as anything but a string', (t) => {
@@ -194,6 +226,15 @@ test('createAbuseLog: rotates to path.1 by size (one generation)', (t) => {
   for (const f of [file, `${file}.1`]) for (const l of lines(f)) assert.equal(l.event, 'request');
 });
 
+test('createAbuseLog: maxBytes 0 never rotates internally (the file belongs to an external logrotate)', (t) => {
+  const file = tmpFile(t);
+  const log = createAbuseLog(file, { maxBytes: 0, now: () => 1 });
+  for (let i = 0; i < 500; i++) log.request({ sessionId: 's', user: 'u', host: 'h.example', method: 'GET', url: `https://h.example/${i}`, via: true });
+  log.close();
+  assert.ok(!fs.existsSync(`${file}.1`), 'no internal generation was made');
+  assert.equal(lines(file).length, 500);
+});
+
 test('createAbuseLog: a write failure (unwritable path) never throws', () => {
   const log = createAbuseLog('/proc/nonexistent-dir/abuse.jsonl', { now: () => 1 });
   assert.doesNotThrow(() => {
@@ -213,6 +254,7 @@ test('LiveSession logs session start (with the handshake user and token prefix) 
   const fake = new EventEmitter();
   fake.send = () => {};
   fake.user = null;
+  fake.remoteIp = '203.0.113.7';
   const live = new LiveSession(fake, { makeSession: () => new EventEmitter(), settleMs: 0, sessionId: 'abc12', token: 'ZxYwVuTsRq', abuse });
   fake.user = 'somevisitor';
   fake.emit('ready', { projectId: '1', user: 'somevisitor' });
@@ -220,7 +262,7 @@ test('LiveSession logs session start (with the handshake user and token prefix) 
   const start = entries.find((e) => e.kind === 'start');
   const end = entries.find((e) => e.kind === 'end');
   // (the first-6-chars truncation of the token is createAbuseLog's job — covered above; live.js passes it whole)
-  assert.deepEqual(start, { kind: 'start', sessionId: 'abc12', user: 'somevisitor', token: 'ZxYwVuTsRq' });
+  assert.deepEqual(start, { kind: 'start', sessionId: 'abc12', user: 'somevisitor', token: 'ZxYwVuTsRq', ip: '203.0.113.7' });
   assert.deepEqual(end, { kind: 'end', sessionId: 'abc12', user: 'somevisitor' });
 });
 
@@ -245,5 +287,6 @@ test('LiveSession without an abuse logger logs nothing and passes no audit to th
   assert.ok(opts, 'a browser session was created');
   assert.equal(opts.sessionId, 'abc12');
   assert.equal(opts.user, 'v');
+  assert.equal(opts.ip, null); // the fake carries no remoteIp: the log plumbing still gets a null
   assert.equal(opts.audit, null);
 });

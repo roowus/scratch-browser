@@ -421,11 +421,12 @@ initial request only; plain-http hops are re-marked by the proxy.
 ### 6b. The audit log (opt-in: `ABUSE_LOG=/path/abuse.jsonl`)
 
 One JSON object per line, written by `createAbuseLog` (abuse.js), rotated at 25 MB to
-`<path>.1` (one generation — delete old ones on a schedule):
+`<path>.1` (one generation — delete old ones on a schedule; `ABUSE_LOG_MAX_BYTES=0`
+disables the internal rotation for deployments that hand the file to logrotate instead):
 
 ```json
-{"event":"session","sessionId":"k3x9f","user":"somevisitor","token":"AbCdEf","ts":1730000000000}
-{"event":"request","sessionId":"k3x9f","user":"somevisitor","host":"victim.example","method":"GET","url":"https://victim.example/spam","via":true,"ts":1730000000123}
+{"event":"session","sessionId":"k3x9f","user":"somevisitor","token":"AbCdEf","ip":"203.0.113.7","ts":1730000000000}
+{"event":"request","sessionId":"k3x9f","user":"somevisitor","host":"victim.example","method":"GET","url":"https://victim.example/spam","via":true,"ip":"203.0.113.7","ts":1730000000123}
 {"event":"session_end","sessionId":"k3x9f","user":"somevisitor","ts":1730000600000}
 ```
 
@@ -437,6 +438,12 @@ Nothing else is logged: no cookies, no bodies, no auth headers. What the fields 
   `conn.user`). **Self-reported**: any client can claim any name; treat it as a lead, not proof.
 - `token` — first 6 characters of the claim token the connection was admitted with (only when
   `CLAIMS=1`; never the whole token, so the log cannot be replayed against `/play/`).
+- `ip` — the visitor's address as the SERVER sees the WebSocket connection: the upgrade
+  request's raw socket remote address (`cloud.js` keeps it on `conn.remoteIp`; IPv4-mapped
+  IPv6 is collapsed to plain IPv4). Behind a TLS proxy this is the **proxy's** address, not
+  the visitor's — deliberately: it is the one field a client cannot spoof by header. The
+  real client IPs per HTTP request are in the front proxy's access log (see 6d); the private
+  analytics page joins the two by the token prefix.
 - `host`/`method`/`url` — the request that actually went out (policy-passed; blocked requests
   never reached a victim and are not logged; `data:`/`blob:` never touch the network).
 
@@ -448,6 +455,16 @@ root/owner-readable only, hand over only the relevant `sessionId` excerpts on a 
 delete rotated generations. Without it you can still correlate via the `Via` header (the
 session id is on every request) plus the console log — the log adds the *user* and the *full
 URL* forensics.
+
+**Privacy guardrails (read as binding rules, not suggestions):**
+
+- The log (and everything built on it — the `/private` page, the caddy access log) is for the
+  **operator's abuse/operations work only. Never share it, never paste it publicly, never put
+  any of it on the public `/status` page** (which must contain no IPs, usernames or URLs).
+- It is browsing history: **prune generations older than ~30 days** and keep the logrotate
+  generation count small:
+  `find /var/lib/sb-analytics \( -name 'abuse.jsonl*' -o -name 'caddy-access.jsonl*' \) -mtime +30 -delete`.
+- On an abuse report, hand over **only the one `sessionId`'s lines**, never the whole file.
 
 ### 6c. Runbook: an abuse report arrives (timestamp + URL)
 
@@ -470,7 +487,42 @@ URL* forensics.
    `token` prefix, `ts`), the matching request lines, and what you did. The Oracle-account
    caveat below is why this matters.
 
-### 6d. What this cannot fix
+### 6d. Visitor analytics on the VPS deployment (operator-only)
+
+The live scratch-browser.roow.us deployment runs the audit log plus two operator-only views
+over it (the scripts live in `deploy/monitoring/vps/`, the applied state on the VPS is the
+truth — this section explains WHAT and WHY).
+
+**What is logged on the VPS:**
+
+- `/var/lib/sb-analytics/abuse.jsonl` — the audit log of 6b (`ABUSE_LOG` in
+  `~/scratch-browser/deploy/.env`, `ABUSE_LOG_MAX_BYTES=0` so logrotate is the only
+  rotator; logrotate: daily / 25 MB / keep 4, copytruncate). Per session: start, the
+  self-reported Scratch/TurboWarp username, the proxy-side IP (the app sits behind Caddy,
+  so this is Caddy's address — see the `ip` caveat in 6b), end. Per request: the full URL
+  visited. **This is visitors' browsing history.**
+- `/var/lib/sb-analytics/caddy-access.jsonl` — distilled Caddy access log for the
+  scratch-browser.roow.us site only (`sb-caddylog.py`, 1-min timer): ts, remote_ip (the
+  REAL visitor IP — Caddy terminates TLS directly), method, path, status, user_agent.
+  `/play/<token>` paths are masked to the token's first 6 characters. The raw lines stay
+  on the caddy container's stdout (`log { output stdout; format json }` — a file output
+  would need a container recreation, downtime for the unrelated sites on that Caddy;
+  forbidden), parsed out of `docker logs deploy-caddy-1` by offset.
+
+**The private page — `https://scratch-browser.roow.us/private`** (served by the same host
+server on 9098 as the public `/status`): recent sessions (start, username, IP, duration,
+request count), per-session drill-down (every URL visited, newest first), traffic today
+(sessions, unique client IPs, top 10 hosts), and the recent Caddy HTTP lines. Gated twice:
+Caddy `basic_auth` (user `lewis`; store the password in a password manager) AND the 9098
+server refuses any `/private` request that did not arrive through Caddy (shared-secret
+`X-SB-Private-Token` header, `header_up` in the site block). No secret -> 404, fail closed.
+
+**Guardrails (binding):** operator-only — never share the page, its screenshots or the
+logs; the public `/status` page must NEVER include IPs, usernames or URLs (it is static
+aggregates only); prune log generations older than ~30 days; on an abuse report hand over
+one `sessionId`'s lines, never the file.
+
+### 6e. What this cannot fix
 
 - **The account that pays for the VPS is ultimately responsible.** Oracle/Hetzner forwards
   complaints to you regardless of which visitor caused them; respond to the abuse report

@@ -33,8 +33,8 @@ export function viaValue(contact = abuseContact()) {
 /**
  * The opt-in abuse audit log (env ABUSE_LOG=<path>; index.js creates it). ONE JSON object per line:
  *
- *   {"event":"session","sessionId":"k3x9f","user":"somevisitor","token":"AbC12x","ts":1730000000000}
- *   {"event":"request","sessionId":"k3x9f","user":"somevisitor","host":"victim.example","method":"GET","url":"https://victim.example/spam","via":true,"ts":1730000000123}
+ *   {"event":"session","sessionId":"k3x9f","user":"somevisitor","token":"AbC12x","ip":"203.0.113.7","ts":1730000000000}
+ *   {"event":"request","sessionId":"k3x9f","user":"somevisitor","host":"victim.example","method":"GET","url":"https://victim.example/spam","via":true,"ip":"203.0.113.7","ts":1730000000123}
  *   {"event":"session_end","sessionId":"k3x9f","user":"somevisitor","ts":1730000600000}
  *
  * It exists for ONE purpose: after an abuse report (the victim's timestamp + URL), correlate the
@@ -54,12 +54,20 @@ export function viaValue(contact = abuseContact()) {
  * Never lets a logging failure take the server down: every write is best-effort.
  *
  * @param filePath where the JSONL is appended
- * @param maxBytes rotate to filePath.1 when the file would exceed this (default 25 MB)
+ * @param maxBytes rotate to filePath.1 when the file would exceed this (default 25 MB; 0 = never rotate
+ *   here — for deployments that hand the file to logrotate/copytruncate instead)
  */
 export const ABUSE_LOG_MAX_BYTES = 25 * 1024 * 1024;
 
 /** Handshake usernames are attacker-chosen strings; keep them short in the log. */
 const capUser = (u) => (typeof u === 'string' ? u.slice(0, 100) : u);
+
+/**
+ * The visitor's IP (the ws connection's socket remote address, cloud.js remoteIp). IPv4-mapped IPv6
+ * ("::ffff:203.0.113.7", what Node reports on dual-stack listeners) is collapsed to the plain IPv4
+ * so the log reads the same either way; anything but a string is null.
+ */
+const normIp = (ip) => (typeof ip === 'string' && ip ? ip.replace(/^::ffff:/, '') : null);
 
 export function createAbuseLog(filePath, { maxBytes = ABUSE_LOG_MAX_BYTES, now = Date.now } = {}) {
   let fd = null;
@@ -67,7 +75,7 @@ export function createAbuseLog(filePath, { maxBytes = ABUSE_LOG_MAX_BYTES, now =
     if (fd === null) fd = fs.openSync(filePath, 'a');
   };
   const rotate = () => {
-    if (fs.fstatSync(fd).size < maxBytes) return;
+    if (!maxBytes || fs.fstatSync(fd).size < maxBytes) return; // maxBytes 0 = never rotate here (external logrotate owns the file)
     fs.closeSync(fd);
     fd = null;
     try {
@@ -91,19 +99,20 @@ export function createAbuseLog(filePath, { maxBytes = ABUSE_LOG_MAX_BYTES, now =
   };
   return {
     /** One line when a connection is admitted (the handshake `user` is known then). */
-    sessionStart({ sessionId, user, token }) {
+    sessionStart({ sessionId, user, token, ip }) {
       write(
         JSON.stringify({
           event: 'session',
           sessionId,
           user: capUser(user),
           token: typeof token === 'string' && token ? token.slice(0, 6) : null,
+          ip: normIp(ip),
           ts: now(),
         }),
       );
     },
     /** One line per page request that was actually sent out (policy-passed; data:/blob: never logged). */
-    request({ sessionId, user, host, method, url, via }) {
+    request({ sessionId, user, host, method, url, via, ip }) {
       write(
         JSON.stringify({
           event: 'request',
@@ -113,6 +122,7 @@ export function createAbuseLog(filePath, { maxBytes = ABUSE_LOG_MAX_BYTES, now =
           method,
           url,
           via: via === true,
+          ip: normIp(ip),
           ts: now(),
         }),
       );

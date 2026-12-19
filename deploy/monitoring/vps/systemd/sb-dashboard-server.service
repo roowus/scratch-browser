@@ -1,5 +1,5 @@
 [Unit]
-Description=Scratch Browser status dashboard static server (host service on 9098, reached by Caddy via the docker bridge gateway)
+Description=Scratch Browser status dashboards (host service on 9098, reached by Caddy via the docker bridge gateway; /status public static + /private operator-only analytics)
 After=network-online.target docker.service
 
 [Service]
@@ -8,6 +8,10 @@ Restart=on-failure
 RestartSec=5
 User=ubuntu
 Group=ubuntu
+# The /private route's shared secret (Caddy stamps it as X-SB-Private-Token on proxied
+# /private* requests; the server refuses /private without it — fail closed if unset).
+# private.env must be chmod 600 ubuntu:ubuntu; NEVER commit the secret.
+EnvironmentFile=/home/ubuntu/sb-dashboard/private.env
 
 [Install]
 WantedBy=multi-user.target
