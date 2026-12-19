@@ -1,0 +1,6 @@
+[Unit]
+Description=Regenerate the Scratch Browser status dashboard page
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/sb-dashboard-update.sh

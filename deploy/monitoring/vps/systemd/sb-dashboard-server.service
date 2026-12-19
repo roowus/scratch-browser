@@ -1,0 +1,13 @@
+[Unit]
+Description=Scratch Browser status dashboard static server (host service on 9098, reached by Caddy via the docker bridge gateway)
+After=network-online.target docker.service
+
+[Service]
+ExecStart=/usr/bin/python3 /home/ubuntu/sb-dashboard/server.py
+Restart=on-failure
+RestartSec=5
+User=ubuntu
+Group=ubuntu
+
+[Install]
+WantedBy=multi-user.target

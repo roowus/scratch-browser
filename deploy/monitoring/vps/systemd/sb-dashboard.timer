@@ -1,0 +1,10 @@
+[Unit]
+Description=Regenerate the Scratch Browser status dashboard every 5 minutes
+
+[Timer]
+OnUnitActiveSec=5min
+OnBootSec=3min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

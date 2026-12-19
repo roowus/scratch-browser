@@ -1,0 +1,10 @@
+[Unit]
+Description=Probe scratch-browser.roow.us every minute
+
+[Timer]
+OnUnitActiveSec=1min
+OnBootSec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
